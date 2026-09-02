@@ -1,0 +1,51 @@
+name: waresphere
+description: "WareSphere — A powerful Flutter-based Warehouse Management System with real-time task tracking, inventory control, and seamless admin-worker collaboration."
+publish_to: "none"
+version: 1.0.0
+
+environment:
+  sdk: '>=3.1.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  # UI & Fonts
+  cupertino_icons: ^1.0.8
+  google_fonts: ^4.0.5       # safe with Dart 3.1.x
+
+  # State Management
+  provider: ^6.1.2            # compatible with Dart 3.1.x
+
+  # Charts
+  fl_chart: ^0.63.0          # original version — confirmed compatible with Dart 3.1.x
+
+  # Local Storage
+  shared_preferences: ^2.2.2
+
+  # Utilities
+  intl: ^0.18.1
+  uuid: ^4.2.2               # 4.2.x safe with Dart 3.1.x
+
+  # Image Picker & File Handling
+  image_picker: ^1.0.7
+  path_provider: ^2.1.2
+  rename_app: ^1.3.2
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^3.0.1
+  flutter_launcher_icons: ^0.13.1
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/icons/
+    - assets/images/
+
+flutter_launcher_icons:
+  android: true
+  ios: true
+  image_path: assets/icons/dreamflow_icon.jpg
+  remove_alpha_ios: true
