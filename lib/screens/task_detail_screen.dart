@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:waresphere/models/user.dart';
 import 'package:waresphere/models/worker.dart';
 import 'package:waresphere/providers/auth_provider.dart';
 import 'package:waresphere/providers/task_provider.dart';
@@ -18,13 +19,91 @@ class TaskDetailScreen extends StatefulWidget {
 class _TaskDetailScreenState extends State<TaskDetailScreen> {
   final _commentCtrl = TextEditingController();
   final _scrollCtrl = ScrollController();
+  late final Stream<List<TaskComment>> _commentsStream;
   bool _sending = false;
+  double? _draftProgress;
+
+  @override
+  void initState() {
+    super.initState();
+    _commentsStream = context.read<TaskProvider>().watchComments(widget.taskId);
+  }
 
   @override
   void dispose() {
     _commentCtrl.dispose();
     _scrollCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _showReassignDialog(
+    BuildContext context,
+    Task task,
+    TaskProvider taskProv,
+    User? actor,
+  ) async {
+    final workers = taskProv.assignableWorkers;
+    if (workers.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('No active workers found in Firestore.')),
+      );
+      return;
+    }
+    var selected = workers.where((w) => w.id == task.assignedWorkerId).firstOrNull ??
+        workers.first;
+
+    final confirmed = await showDialog<User>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('Reassign Task'),
+          content: DropdownButtonFormField<User>(
+            value: selected,
+            isExpanded: true,
+            decoration: InputDecoration(
+              labelText: 'Assign to Worker',
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+            ),
+            items: workers
+                .map((w) => DropdownMenuItem(
+                      value: w,
+                      child: Text('${w.name} (${w.displayContact})', overflow: TextOverflow.ellipsis),
+                    ))
+                .toList(),
+            onChanged: (v) {
+              if (v != null) setDialogState(() => selected = v);
+            },
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, selected),
+              child: const Text('Save'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (confirmed == null || !mounted) return;
+    try {
+      await taskProv.updateTask(
+        task.copyWith(
+          assignedWorkerId: confirmed.id,
+          assignedWorkerIds: [confirmed.id],
+        ),
+        actorId: actor?.id,
+        actorName: actor?.name,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Could not reassign task: $e'),
+          backgroundColor: Theme.of(context).colorScheme.error,
+        ),
+      );
+    }
   }
 
   Future<void> _sendComment() async {
@@ -41,24 +120,33 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
       message: text,
       createdAt: DateTime.now(),
     );
-    await context.read<TaskProvider>().addComment(widget.taskId, comment);
-    // FIX: Guard every post-await side effect with mounted check.
-    // Without this, if the user pops this screen while the comment is saving,
-    // FocusScope.of(context) and setState() run on a dead context, directly
-    // triggering '_dependents.isEmpty is not true'.
-    if (!mounted) return;
-    _commentCtrl.clear();
-    FocusScope.of(context).unfocus();
-    setState(() => _sending = false);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scrollCtrl.hasClients) {
-        _scrollCtrl.animateTo(
-          _scrollCtrl.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 300),
-          curve: Curves.easeOut,
-        );
+    try {
+      await context.read<TaskProvider>().addComment(widget.taskId, comment);
+      if (!mounted) return;
+      _commentCtrl.clear();
+      FocusScope.of(context).unfocus();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_scrollCtrl.hasClients) {
+          _scrollCtrl.animateTo(
+            _scrollCtrl.position.maxScrollExtent,
+            duration: const Duration(milliseconds: 300),
+            curve: Curves.easeOut,
+          );
+        }
+      });
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Could not send comment: $e'),
+          backgroundColor: Theme.of(context).colorScheme.error,
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _sending = false);
       }
-    });
+    }
   }
 
   @override
@@ -78,9 +166,17 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
       );
     }
 
-    final worker = workerProv.findById(task.assignedWorkerId);
     final isAdmin = auth.isAdmin;
     final currentUser = auth.currentUser;
+    final assigneeDisplay = taskProv.assigneeNameFor(
+          task,
+          fallbackName: workerProv.findById(task.assignedWorkerId)?.name,
+        ) ??
+        (task.assignedWorkerIds.contains(currentUser?.id)
+            ? currentUser?.name
+            : null) ??
+        'Unassigned';
+    final displayProgress = _draftProgress?.round() ?? task.progressPercent;
 
     return GestureDetector(
       // FIX: Tap anywhere outside TextField to dismiss keyboard
@@ -94,7 +190,9 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
           if (isAdmin)
             PopupMenuButton<String>(
               onSelected: (v) async {
-                if (v == 'delete') {
+                if (v == 'reassign') {
+                  await _showReassignDialog(context, task!, taskProv, currentUser);
+                } else if (v == 'delete') {
                   final ok = await showDialog<bool>(
                     context: context,
                     builder: (ctx) => AlertDialog(
@@ -113,6 +211,7 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
                 }
               },
               itemBuilder: (_) => [
+                const PopupMenuItem(value: 'reassign', child: Row(children: [Icon(Icons.person_add_alt_1_outlined), SizedBox(width: 8), Text('Reassign Worker')])),
                 const PopupMenuItem(value: 'delete', child: Row(children: [Icon(Icons.delete_outline, color: Colors.red), SizedBox(width: 8), Text('Delete Task', style: TextStyle(color: Colors.red))])),
               ],
             ),
@@ -144,9 +243,11 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
 
                   // Details grid
                   _DetailCard(children: [
-                    _DetailRow(icon: Icons.person_outline_rounded, label: 'Assigned To', value: worker?.name ?? 'Unknown'),
+                    _DetailRow(icon: Icons.person_outline_rounded, label: 'Assigned To', value: assigneeDisplay),
                     _DetailRow(icon: Icons.schedule_rounded, label: 'Due Date', value: formatDateTime(task.dueDate)),
                     _DetailRow(icon: Icons.calendar_month_outlined, label: 'Created', value: formatDateTime(task.createdAt)),
+                    if (task.updatedAt != null)
+                      _DetailRow(icon: Icons.update_rounded, label: 'Last Updated', value: formatDateTime(task.updatedAt!)),
                     if (task.completedDate != null)
                       _DetailRow(icon: Icons.check_circle_outline_rounded, label: 'Completed', value: formatDateTime(task.completedDate!)),
                   ]),
@@ -159,13 +260,13 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
                     children: [
                       Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
                         Text('Progress', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
-                        Text('${task.progressPercent}%', style: theme.textTheme.titleMedium?.copyWith(color: theme.colorScheme.primary, fontWeight: FontWeight.bold)),
+                        Text('$displayProgress%', style: theme.textTheme.titleMedium?.copyWith(color: theme.colorScheme.primary, fontWeight: FontWeight.bold)),
                       ]),
                       const SizedBox(height: 8),
                       ClipRRect(
                         borderRadius: BorderRadius.circular(8),
                         child: LinearProgressIndicator(
-                          value: task.progressPercent / 100,
+                          value: displayProgress / 100,
                           minHeight: 10,
                           backgroundColor: theme.colorScheme.primaryContainer,
                           color: task.status == TaskStatus.completed ? Colors.green : theme.colorScheme.primary,
@@ -174,15 +275,20 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
                       // Progress slider for assigned worker
                       if (!isAdmin && task.assignedWorkerIds.contains(currentUser?.id) && task.status == TaskStatus.inProgress)
                         Slider(
-                          value: task.progressPercent.toDouble(),
+                          value: displayProgress.toDouble().clamp(0, 100),
                           min: 0, max: 100, divisions: 20,
-                          label: '${task.progressPercent}%',
-                          onChanged: (v) async {
-                            await taskProv.updateTask(
-                              task!.copyWith(progressPercent: v.round()),
+                          label: '$displayProgress%',
+                          onChanged: (v) => setState(() => _draftProgress = v),
+                          onChangeEnd: (v) async {
+                            await taskProv.updateTaskProgress(
+                              task!.id,
+                              v.round(),
                               actorId: currentUser?.id,
                               actorName: currentUser?.name,
                             );
+                            if (mounted) {
+                              setState(() => _draftProgress = null);
+                            }
                           },
                         ),
                     ],
@@ -213,48 +319,60 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
 
                   const SizedBox(height: 24),
 
-                  // Comments / Chat
-                  Text('Comments (${task.comments.length})', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
-                  const SizedBox(height: 12),
-
-                  if (task.comments.isEmpty)
-                    Container(
-                      padding: const EdgeInsets.all(20),
-                      decoration: BoxDecoration(color: theme.colorScheme.surfaceVariant.withAlpha(60), borderRadius: BorderRadius.circular(12)),
-                      child: Center(child: Text('No comments yet â€” start the conversation!', style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurface.withAlpha(150)), textAlign: TextAlign.center)),
-                    )
-                  else
-                    ...task.comments.map((c) {
-                      final isMe = c.authorId == currentUser?.id;
-                      return Align(
-                        alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
-                        child: Container(
-                          margin: const EdgeInsets.only(bottom: 10),
-                          constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.72),
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                          decoration: BoxDecoration(
-                            color: isMe ? theme.colorScheme.primary : theme.colorScheme.surfaceVariant,
-                            borderRadius: BorderRadius.only(
-                              topLeft: const Radius.circular(16),
-                              topRight: const Radius.circular(16),
-                              bottomLeft: Radius.circular(isMe ? 16 : 4),
-                              bottomRight: Radius.circular(isMe ? 4 : 16),
-                            ),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-                            children: [
-                              if (!isMe)
-                                Text(c.authorName, style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12, color: isMe ? Colors.white.withAlpha(200) : theme.colorScheme.primary)),
-                              const SizedBox(height: 2),
-                              Text(c.message, style: TextStyle(color: isMe ? Colors.white : theme.colorScheme.onSurface, fontSize: 14)),
-                              const SizedBox(height: 4),
-                              Text(timeAgo(c.createdAt), style: TextStyle(fontSize: 10, color: isMe ? Colors.white.withAlpha(160) : theme.colorScheme.onSurface.withAlpha(120))),
-                            ],
-                          ),
-                        ),
+                  // Comments / Chat (streamed from tasks/{taskId}/comments)
+                  StreamBuilder<List<TaskComment>>(
+                    stream: _commentsStream,
+                    builder: (context, snapshot) {
+                      final comments = snapshot.data ?? const <TaskComment>[];
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('Comments (${comments.length})', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
+                          const SizedBox(height: 12),
+                          if (snapshot.connectionState == ConnectionState.waiting && !snapshot.hasData)
+                            const Center(child: Padding(padding: EdgeInsets.all(12), child: CircularProgressIndicator()))
+                          else if (comments.isEmpty)
+                            Container(
+                              padding: const EdgeInsets.all(20),
+                              decoration: BoxDecoration(color: theme.colorScheme.surfaceVariant.withAlpha(60), borderRadius: BorderRadius.circular(12)),
+                              child: Center(child: Text('No comments yet — start the conversation!', style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurface.withAlpha(150)), textAlign: TextAlign.center)),
+                            )
+                          else
+                            ...comments.map((c) {
+                              final isMe = c.authorId == currentUser?.id;
+                              return Align(
+                                alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
+                                child: Container(
+                                  margin: const EdgeInsets.only(bottom: 10),
+                                  constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.72),
+                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                                  decoration: BoxDecoration(
+                                    color: isMe ? theme.colorScheme.primary : theme.colorScheme.surfaceVariant,
+                                    borderRadius: BorderRadius.only(
+                                      topLeft: const Radius.circular(16),
+                                      topRight: const Radius.circular(16),
+                                      bottomLeft: Radius.circular(isMe ? 16 : 4),
+                                      bottomRight: Radius.circular(isMe ? 4 : 16),
+                                    ),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment: isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+                                    children: [
+                                      if (!isMe)
+                                        Text(c.authorName, style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12, color: isMe ? Colors.white.withAlpha(200) : theme.colorScheme.primary)),
+                                      const SizedBox(height: 2),
+                                      Text(c.message, style: TextStyle(color: isMe ? Colors.white : theme.colorScheme.onSurface, fontSize: 14)),
+                                      const SizedBox(height: 4),
+                                      Text(timeAgo(c.createdAt), style: TextStyle(fontSize: 10, color: isMe ? Colors.white.withAlpha(160) : theme.colorScheme.onSurface.withAlpha(120))),
+                                    ],
+                                  ),
+                                ),
+                              );
+                            }),
+                        ],
                       );
-                    }),
+                    },
+                  ),
                 ],
               ),
             ),

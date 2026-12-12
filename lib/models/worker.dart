@@ -1,6 +1,20 @@
 /// Worker and Task models for WareSphere WMS
 library;
 
+import 'package:cloud_firestore/cloud_firestore.dart';
+
+DateTime? _parseOptionalDateTime(dynamic value) {
+  if (value == null) return null;
+  if (value is Timestamp) return value.toDate();
+  if (value is DateTime) return value;
+  if (value is String) return DateTime.tryParse(value);
+  return null;
+}
+
+DateTime _parseRequiredDateTime(dynamic value, {DateTime? fallback}) {
+  return _parseOptionalDateTime(value) ?? fallback ?? DateTime.now();
+}
+
 // ---------------------------------------------------------------------------
 // Worker
 // ---------------------------------------------------------------------------
@@ -130,6 +144,23 @@ class TaskComment {
         message: json['message'],
         createdAt: DateTime.parse(json['createdAt']),
       );
+
+  Map<String, dynamic> toFirestoreCreate() => {
+        'id': id,
+        'authorId': authorId,
+        'authorName': authorName,
+        'message': message,
+        'createdAt': FieldValue.serverTimestamp(),
+      };
+
+  static TaskComment fromFirestore(String id, Map<String, dynamic> data) =>
+      TaskComment(
+        id: (data['id'] as String?) ?? id,
+        authorId: (data['authorId'] as String?) ?? '',
+        authorName: (data['authorName'] as String?) ?? 'User',
+        message: (data['message'] as String?) ?? '',
+        createdAt: _parseRequiredDateTime(data['createdAt']),
+      );
 }
 
 // ---------------------------------------------------------------------------
@@ -144,22 +175,23 @@ class Task {
   final TaskPriority priority;
   final TaskStatus status;
 
-  /// Primary assigned worker ID (kept for backwards compatibility)
+  /// Primary assigned worker UID (kept for backwards compatibility)
   final String assignedWorkerId;
 
-  /// Additional assignees (can include assignedWorkerId)
+  /// Assigned worker Firebase Auth UIDs
   final List<String> assignedWorkerIds;
 
   final DateTime dueDate;
   final DateTime? completedDate;
   final String? notes;
   final DateTime createdAt;
+  final DateTime? updatedAt;
   final String? createdByUserId;
 
   /// 0–100 progress percentage
   final int progressPercent;
 
-  /// Inline chat / comments
+  /// Inline chat / comments (legacy local cache; Firestore uses subcollection)
   final List<TaskComment> comments;
 
   const Task({
@@ -175,6 +207,7 @@ class Task {
     this.completedDate,
     this.notes,
     required this.createdAt,
+    this.updatedAt,
     this.createdByUserId,
     this.progressPercent = 0,
     this.comments = const [],
@@ -182,7 +215,20 @@ class Task {
             assignedWorkerIds ?? const [];
 
   bool get isOverdue =>
-      status != TaskStatus.completed && DateTime.now().isAfter(dueDate);
+      status != TaskStatus.completed &&
+      status != TaskStatus.cancelled &&
+      DateTime.now().isAfter(dueDate);
+
+  bool isDueOn(DateTime date) {
+    if (status == TaskStatus.completed || status == TaskStatus.cancelled) {
+      return false;
+    }
+    final localDue = dueDate.toLocal();
+    final ref = date.toLocal();
+    return localDue.year == ref.year &&
+        localDue.month == ref.month &&
+        localDue.day == ref.day;
+  }
 
   Task copyWith({
     String? id,
@@ -197,6 +243,7 @@ class Task {
     DateTime? completedDate,
     String? notes,
     DateTime? createdAt,
+    DateTime? updatedAt,
     String? createdByUserId,
     int? progressPercent,
     List<TaskComment>? comments,
@@ -214,6 +261,7 @@ class Task {
         completedDate: completedDate ?? this.completedDate,
         notes: notes ?? this.notes,
         createdAt: createdAt ?? this.createdAt,
+        updatedAt: updatedAt ?? this.updatedAt,
         createdByUserId: createdByUserId ?? this.createdByUserId,
         progressPercent: progressPercent ?? this.progressPercent,
         comments: comments ?? this.comments,
@@ -232,6 +280,7 @@ class Task {
         'completedDate': completedDate?.toIso8601String(),
         'notes': notes,
         'createdAt': createdAt.toIso8601String(),
+        'updatedAt': updatedAt?.toIso8601String(),
         'createdByUserId': createdByUserId,
         'progressPercent': progressPercent,
         'comments': comments.map((c) => c.toJson()).toList(),
@@ -254,12 +303,111 @@ class Task {
             : null,
         notes: json['notes'],
         createdAt: DateTime.parse(json['createdAt']),
+        updatedAt: _parseOptionalDateTime(json['updatedAt']),
         createdByUserId: json['createdByUserId'],
         progressPercent: json['progressPercent'] ?? 0,
         comments: (json['comments'] as List<dynamic>? ?? [])
             .map((c) => TaskComment.fromJson(c as Map<String, dynamic>))
             .toList(),
       );
+
+  Map<String, dynamic> toFirestoreCreate({String? actorUid}) {
+    final ids = <String>{
+      ...assignedWorkerIds.where((id) => id.trim().isNotEmpty),
+      if (assignedWorkerId.trim().isNotEmpty) assignedWorkerId.trim(),
+    }.toList();
+    final primaryId = assignedWorkerId.trim().isNotEmpty
+        ? assignedWorkerId.trim()
+        : (ids.isNotEmpty ? ids.first : '');
+
+    return {
+      'id': id,
+      'title': title,
+      'description': description,
+      'type': type.name,
+      'priority': priority.name,
+      'status': status.name,
+      'assignedWorkerId': primaryId,
+      'assignedWorkerIds': ids,
+      'dueDate': Timestamp.fromDate(dueDate),
+      if (completedDate != null)
+        'completedDate': Timestamp.fromDate(completedDate!),
+      if (notes != null) 'notes': notes,
+      'createdAt': FieldValue.serverTimestamp(),
+      'updatedAt': FieldValue.serverTimestamp(),
+      'createdByUserId': createdByUserId ?? actorUid,
+      'progressPercent': progressPercent,
+    };
+  }
+
+  Map<String, dynamic> toFirestoreAdminUpdate() {
+    final ids = <String>{
+      ...assignedWorkerIds.where((id) => id.trim().isNotEmpty),
+      if (assignedWorkerId.trim().isNotEmpty) assignedWorkerId.trim(),
+    }.toList();
+    final primaryId = assignedWorkerId.trim().isNotEmpty
+        ? assignedWorkerId.trim()
+        : (ids.isNotEmpty ? ids.first : '');
+
+    return {
+      'title': title,
+      'description': description,
+      'type': type.name,
+      'priority': priority.name,
+      'status': status.name,
+      'assignedWorkerId': primaryId,
+      'assignedWorkerIds': ids,
+      'dueDate': Timestamp.fromDate(dueDate),
+      'notes': notes,
+      'progressPercent': progressPercent,
+      if (status == TaskStatus.completed && completedDate == null)
+        'completedDate': FieldValue.serverTimestamp(),
+      'updatedAt': FieldValue.serverTimestamp(),
+    };
+  }
+
+  static Task fromFirestore(String docId, Map<String, dynamic> data) {
+    final rawIds = (data['assignedWorkerIds'] as List<dynamic>? ?? [])
+        .whereType<String>()
+        .where((id) => id.isNotEmpty)
+        .toList();
+    final primaryRaw = data['assignedWorkerId'];
+    final primaryId = (primaryRaw is String && primaryRaw.isNotEmpty)
+        ? primaryRaw
+        : (rawIds.isNotEmpty ? rawIds.first : '');
+    final mergedIds = <String>{
+      ...rawIds,
+      if (primaryId.isNotEmpty) primaryId,
+    }.toList();
+
+    return Task(
+      id: (data['id'] as String?) ?? docId,
+      title: (data['title'] as String?) ?? '',
+      description: (data['description'] as String?) ?? '',
+      type: TaskType.values.firstWhere(
+        (t) => t.name == data['type'],
+        orElse: () => TaskType.pick,
+      ),
+      priority: TaskPriority.values.firstWhere(
+        (p) => p.name == data['priority'],
+        orElse: () => TaskPriority.medium,
+      ),
+      status: TaskStatus.values.firstWhere(
+        (s) => s.name == data['status'],
+        orElse: () => TaskStatus.pending,
+      ),
+      assignedWorkerId: primaryId,
+      assignedWorkerIds: mergedIds,
+      dueDate: _parseRequiredDateTime(data['dueDate']),
+      completedDate: _parseOptionalDateTime(data['completedDate']),
+      notes: data['notes'] as String?,
+      createdAt: _parseRequiredDateTime(data['createdAt']),
+      updatedAt: _parseOptionalDateTime(data['updatedAt']),
+      createdByUserId: data['createdByUserId'] as String?,
+      progressPercent: (data['progressPercent'] as num?)?.toInt() ?? 0,
+      comments: const [],
+    );
+  }
 }
 
 // ---------------------------------------------------------------------------

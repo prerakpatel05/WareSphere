@@ -1,24 +1,25 @@
-import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:waresphere/models/chat_message.dart';
 import 'package:waresphere/providers/auth_provider.dart';
-import 'package:waresphere/services/chat_service.dart';
-import 'package:waresphere/utils/helpers.dart';
+import 'package:waresphere/providers/chat_provider.dart';
+import 'package:waresphere/theme.dart';
+import 'package:waresphere/widgets/empty_state.dart';
+import 'package:waresphere/widgets/wms_ui.dart';
 
-/// Full-screen chat between admin and a worker (or anyone in a task thread).
-///
-/// [conversationId] = 'global_{workerId}' for direct messages
-///                  = taskId for per-task chat (not used here — handled in task_detail_screen)
-/// [recipientName]  = display name shown in AppBar
+/// Full-screen 1-to-1 chat between an active admin and an active worker.
 class ChatScreen extends StatefulWidget {
   final String conversationId;
+  final String recipientId;
   final String recipientName;
+  final bool isActive;
 
   const ChatScreen({
     super.key,
     required this.conversationId,
+    required this.recipientId,
     required this.recipientName,
+    this.isActive = true,
   });
 
   @override
@@ -28,38 +29,39 @@ class ChatScreen extends StatefulWidget {
 class _ChatScreenState extends State<ChatScreen> {
   final _msgCtrl = TextEditingController();
   final _scrollCtrl = ScrollController();
-  List<ChatMessage> _messages = [];
   bool _sending = false;
-  bool _loading = true;
-  Timer? _pollTimer;
+  int _lastMessageCount = 0;
 
   @override
   void initState() {
     super.initState();
-    _loadMessages();
-    // Poll for new messages every 4 seconds
-    _pollTimer = Timer.periodic(const Duration(seconds: 4), (_) => _loadMessages(silent: true));
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && widget.isActive) {
+        context.read<ChatProvider>().markConversationRead(widget.conversationId);
+        _scrollToBottom();
+      }
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant ChatScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.isActive &&
+        (!oldWidget.isActive ||
+            widget.conversationId != oldWidget.conversationId)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        context.read<ChatProvider>().markConversationRead(widget.conversationId);
+        _scrollToBottom();
+      });
+    }
   }
 
   @override
   void dispose() {
-    _pollTimer?.cancel();
     _msgCtrl.dispose();
     _scrollCtrl.dispose();
     super.dispose();
-  }
-
-  Future<void> _loadMessages({bool silent = false}) async {
-    final msgs = await ChatService.instance.getMessages(widget.conversationId);
-    if (!mounted) return;
-    if (!silent) setState(() => _loading = false);
-    if (msgs.length != _messages.length) {
-      setState(() => _messages = msgs);
-      _scrollToBottom();
-    }
-    // Mark messages as read
-    final currentUserId = context.read<AuthProvider>().currentUser?.id ?? '';
-    await ChatService.instance.markAllRead(widget.conversationId, currentUserId);
   }
 
   void _scrollToBottom() {
@@ -67,7 +69,7 @@ class _ChatScreenState extends State<ChatScreen> {
       if (_scrollCtrl.hasClients) {
         _scrollCtrl.animateTo(
           _scrollCtrl.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 300),
+          duration: const Duration(milliseconds: 260),
           curve: Curves.easeOut,
         );
       }
@@ -76,53 +78,81 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Future<void> _send() async {
     final text = _msgCtrl.text.trim();
-    if (text.isEmpty) return;
-    final auth = context.read<AuthProvider>();
-    final user = auth.currentUser;
+    if (text.isEmpty || _sending) return;
+    final user = context.read<AuthProvider>().currentUser;
     if (user == null) return;
 
     _msgCtrl.clear();
     setState(() => _sending = true);
 
-    await ChatService.instance.sendMessage(
-      conversationId: widget.conversationId,
-      senderId: user.id,
-      senderName: user.name,
-      isSenderAdmin: auth.isAdmin,
-      message: text,
-    );
-
-    await _loadMessages(silent: true);
-    setState(() => _sending = false);
-    _scrollToBottom();
+    try {
+      await context.read<ChatProvider>().sendMessage(
+            recipientId: widget.recipientId,
+            message: text,
+          );
+      _scrollToBottom();
+    } catch (e) {
+      if (!mounted) return;
+      _msgCtrl.text = text;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Could not send message: $e'),
+          backgroundColor: Theme.of(context).colorScheme.error,
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final currentUserId = context.read<AuthProvider>().currentUser?.id ?? '';
+    final currentUserId = context.watch<AuthProvider>().currentUser?.id ?? '';
+    final chatProv = context.watch<ChatProvider>();
+    final messages = chatProv.messagesForConversation(widget.conversationId);
+    final hasUnread = messages.any(
+      (m) =>
+          m.recipientId == currentUserId &&
+          m.senderId != currentUserId &&
+          !m.isRead,
+    );
+
+    if (widget.isActive && hasUnread) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          context.read<ChatProvider>().markConversationRead(widget.conversationId);
+        }
+      });
+    }
+    if (messages.length != _lastMessageCount) {
+      _lastMessageCount = messages.length;
+      if (widget.isActive) _scrollToBottom();
+    }
 
     return Scaffold(
-      backgroundColor: theme.colorScheme.surface,
+      backgroundColor: theme.scaffoldBackgroundColor,
       resizeToAvoidBottomInset: true,
       appBar: AppBar(
         title: Row(
           children: [
-            CircleAvatar(
-              radius: 16,
-              backgroundColor: theme.colorScheme.primaryContainer,
-              child: Text(
-                initials(widget.recipientName),
-                style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: theme.colorScheme.onPrimaryContainer),
-              ),
-            ),
+            WmsAvatar(name: widget.recipientName, radius: 17),
             const SizedBox(width: 10),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(widget.recipientName, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold), overflow: TextOverflow.ellipsis),
-                  Text('Direct Message', style: TextStyle(fontSize: 11, color: theme.colorScheme.onSurface.withAlpha(150))),
+                  Text(
+                    widget.recipientName,
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  Text(
+                    'Direct Message',
+                    style: theme.textTheme.bodySmall,
+                  ),
                 ],
               ),
             ),
@@ -133,39 +163,38 @@ class _ChatScreenState extends State<ChatScreen> {
         child: Column(
           children: [
             Expanded(
-              child: _loading
+              child: chatProv.isLoading && messages.isEmpty
                   ? const Center(child: CircularProgressIndicator())
-                  : _messages.isEmpty
-                      ? Center(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.chat_bubble_outline_rounded, size: 56, color: theme.colorScheme.onSurface.withAlpha(60)),
-                              const SizedBox(height: 12),
-                              Text('No messages yet', style: theme.textTheme.titleMedium?.copyWith(color: theme.colorScheme.onSurface.withAlpha(120))),
-                              Text('Say hello! 👋', style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurface.withAlpha(100))),
-                            ],
-                          ),
+                  : messages.isEmpty
+                      ? const EmptyState(
+                          icon: Icons.chat_bubble_outline_rounded,
+                          title: 'No messages yet',
+                          subtitle: 'Start the conversation below.',
                         )
                       : ListView.builder(
                           controller: _scrollCtrl,
                           padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-                          itemCount: _messages.length,
+                          itemCount: messages.length,
                           itemBuilder: (ctx, i) {
-                            final msg = _messages[i];
+                            final msg = messages[i];
                             final isMe = msg.senderId == currentUserId;
                             final showDate = i == 0 ||
-                                !_isSameDay(_messages[i - 1].createdAt, msg.createdAt);
+                                !_isSameDay(
+                                    messages[i - 1].createdAt, msg.createdAt);
                             return Column(
                               children: [
                                 if (showDate) _DateDivider(date: msg.createdAt),
-                                _MessageBubble(msg: msg, isMe: isMe, theme: theme),
+                                _MessageBubble(msg: msg, isMe: isMe),
                               ],
                             );
                           },
                         ),
             ),
-            _InputBar(ctrl: _msgCtrl, sending: _sending, onSend: _send, theme: theme),
+            _InputBar(
+              ctrl: _msgCtrl,
+              sending: _sending,
+              onSend: _send,
+            ),
           ],
         ),
       ),
@@ -179,32 +208,46 @@ class _ChatScreenState extends State<ChatScreen> {
 class _MessageBubble extends StatelessWidget {
   final ChatMessage msg;
   final bool isMe;
-  final ThemeData theme;
-  const _MessageBubble({required this.msg, required this.isMe, required this.theme});
+
+  const _MessageBubble({required this.msg, required this.isMe});
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final bubbleBg = isMe
+        ? WareSphereColors.charcoal
+        : (isDark
+            ? WareSphereColors.darkCardBackground
+            : WareSphereColors.cardBackground);
+
     return Align(
       alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
       child: ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.75),
+        constraints:
+            BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.76),
         child: Container(
-          margin: const EdgeInsets.only(bottom: 8),
+          margin: const EdgeInsets.only(bottom: 10),
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
           decoration: BoxDecoration(
-            color: isMe ? theme.colorScheme.primary : theme.colorScheme.surfaceVariant,
+            color: bubbleBg,
             borderRadius: BorderRadius.only(
               topLeft: const Radius.circular(18),
               topRight: const Radius.circular(18),
-              bottomLeft: Radius.circular(isMe ? 18 : 4),
-              bottomRight: Radius.circular(isMe ? 4 : 18),
+              bottomLeft: Radius.circular(isMe ? 18 : 6),
+              bottomRight: Radius.circular(isMe ? 6 : 18),
             ),
-            boxShadow: [
-              BoxShadow(color: Colors.black.withAlpha(15), blurRadius: 4, offset: const Offset(0, 2)),
-            ],
+            border: Border.all(
+              color: isMe
+                  ? WareSphereColors.charcoalElevated
+                  : (isDark
+                      ? WareSphereColors.borderDark
+                      : WareSphereColors.borderLight),
+            ),
           ),
           child: Column(
-            crossAxisAlignment: isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+            crossAxisAlignment:
+                isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
               if (!isMe)
@@ -215,7 +258,9 @@ class _MessageBubble extends StatelessWidget {
                     style: TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.w700,
-                      color: theme.colorScheme.primary,
+                      color: isDark
+                          ? WareSphereColors.mustard
+                          : WareSphereColors.charcoal,
                     ),
                   ),
                 ),
@@ -227,7 +272,7 @@ class _MessageBubble extends StatelessWidget {
                   height: 1.4,
                 ),
               ),
-              const SizedBox(height: 4),
+              const SizedBox(height: 5),
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -235,15 +280,19 @@ class _MessageBubble extends StatelessWidget {
                     _formatTime(msg.createdAt),
                     style: TextStyle(
                       fontSize: 10,
-                      color: isMe ? Colors.white.withAlpha(160) : theme.colorScheme.onSurface.withAlpha(100),
+                      color: isMe
+                          ? Colors.white.withAlpha(170)
+                          : theme.colorScheme.onSurfaceVariant,
                     ),
                   ),
                   if (isMe) ...[
                     const SizedBox(width: 4),
                     Icon(
                       msg.isRead ? Icons.done_all_rounded : Icons.done_rounded,
-                      size: 12,
-                      color: msg.isRead ? Colors.lightBlueAccent : Colors.white.withAlpha(160),
+                      size: 13,
+                      color: msg.isRead
+                          ? WareSphereColors.mustard
+                          : Colors.white.withAlpha(170),
                     ),
                   ],
                 ],
@@ -270,19 +319,22 @@ class _DateDivider extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final now = DateTime.now();
-    final label = date.year == now.year && date.month == now.month && date.day == now.day
-        ? 'Today'
-        : '${date.day}/${date.month}/${date.year}';
+    final label =
+        date.year == now.year && date.month == now.month && date.day == now.day
+            ? 'Today'
+            : '${date.day}/${date.month}/${date.year}';
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 12),
-      child: Row(children: [
-        Expanded(child: Divider(color: theme.colorScheme.onSurface.withAlpha(30))),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: Text(label, style: TextStyle(fontSize: 11, color: theme.colorScheme.onSurface.withAlpha(120))),
-        ),
-        Expanded(child: Divider(color: theme.colorScheme.onSurface.withAlpha(30))),
-      ]),
+      child: Row(
+        children: [
+          const Expanded(child: Divider(height: 1)),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Text(label, style: theme.textTheme.labelSmall),
+          ),
+          const Expanded(child: Divider(height: 1)),
+        ],
+      ),
     );
   }
 }
@@ -291,30 +343,51 @@ class _InputBar extends StatelessWidget {
   final TextEditingController ctrl;
   final bool sending;
   final VoidCallback onSend;
-  final ThemeData theme;
-  const _InputBar({required this.ctrl, required this.sending, required this.onSend, required this.theme});
+
+  const _InputBar({
+    required this.ctrl,
+    required this.sending,
+    required this.onSend,
+  });
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
     return Container(
-      padding: EdgeInsets.fromLTRB(12, 8, 12, MediaQuery.of(context).viewInsets.bottom + 12),
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
       decoration: BoxDecoration(
-        color: theme.colorScheme.surface,
-        boxShadow: [BoxShadow(color: theme.colorScheme.shadow.withAlpha(20), blurRadius: 8, offset: const Offset(0, -2))],
+        color: isDark
+            ? WareSphereColors.darkCardBackground
+            : WareSphereColors.cardBackground,
+        border: Border(
+          top: BorderSide(
+            color: isDark
+                ? WareSphereColors.borderDark
+                : WareSphereColors.borderLight,
+          ),
+        ),
       ),
       child: Row(
         children: [
           Expanded(
             child: TextField(
               controller: ctrl,
-              maxLines: null,
+              maxLines: 4,
+              minLines: 1,
               textCapitalization: TextCapitalization.sentences,
               decoration: InputDecoration(
                 hintText: 'Type a message...',
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(24), borderSide: BorderSide.none),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(22),
+                  borderSide: BorderSide.none,
+                ),
                 filled: true,
-                fillColor: theme.colorScheme.surfaceVariant,
-                contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                fillColor: isDark
+                    ? WareSphereColors.darkElevatedCard
+                    : WareSphereColors.subtleFillLight,
+                contentPadding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                 isDense: true,
               ),
               onSubmitted: (_) => onSend(),
@@ -322,11 +395,22 @@ class _InputBar extends StatelessWidget {
           ),
           const SizedBox(width: 8),
           sending
-              ? const SizedBox(width: 44, height: 44, child: Padding(padding: EdgeInsets.all(10), child: CircularProgressIndicator(strokeWidth: 2)))
+              ? const SizedBox(
+                  width: 44,
+                  height: 44,
+                  child: Padding(
+                    padding: EdgeInsets.all(10),
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                )
               : IconButton.filled(
                   onPressed: onSend,
                   icon: const Icon(Icons.send_rounded),
-                  style: IconButton.styleFrom(minimumSize: const Size(44, 44)),
+                  style: IconButton.styleFrom(
+                    backgroundColor: WareSphereColors.mustard,
+                    foregroundColor: WareSphereColors.charcoal,
+                    minimumSize: const Size(44, 44),
+                  ),
                 ),
         ],
       ),

@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:waresphere/models/worker.dart';
 import 'package:waresphere/providers/auth_provider.dart';
+import 'package:waresphere/providers/chat_provider.dart';
 import 'package:waresphere/providers/worker_provider.dart';
+import 'package:waresphere/models/chat_message.dart';
 import 'package:waresphere/screens/chat_screen.dart';
 import 'package:waresphere/utils/helpers.dart';
 
@@ -99,7 +101,32 @@ class _WorkersScreenState extends State<WorkersScreen> {
                             allWorkers: workerProv.workers,
                             isAdmin: auth.isAdmin,
                             onDelete: auth.isAdmin ? () => _confirmDelete(context, workers[i], workerProv) : null,
-                            onMessage: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ChatScreen(conversationId: 'global_${workers[i].id}', recipientName: workers[i].name))),
+                            onMessage: () {
+                              final adminId = auth.currentUser?.id ?? '';
+                              final localWorker = workers[i];
+                              final partners = context.read<ChatProvider>().partners;
+                              final matched = partners.where((u) =>
+                                  u.id == localWorker.id ||
+                                  u.email.toLowerCase() == localWorker.email.toLowerCase()).firstOrNull;
+                              if (adminId.isEmpty || matched == null) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text('No active Firebase chat account linked to ${localWorker.name}.'),
+                                  ),
+                                );
+                                return;
+                              }
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (_) => ChatScreen(
+                                    conversationId: ChatConversation.directConversationId(adminId, matched.id),
+                                    recipientId: matched.id,
+                                    recipientName: matched.name,
+                                  ),
+                                ),
+                              );
+                            },
                           ),
                         ),
             ),

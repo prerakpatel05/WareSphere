@@ -1,0 +1,667 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function hasUserProfile() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function userProfile() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isStatusActive(data) {
+      return data.isActive == true &&
+        (!('status' in data) || data.status == 'active');
+    }
+
+    function isActiveUser() {
+      return hasUserProfile() && isStatusActive(userProfile());
+    }
+
+    function isActiveAdmin() {
+      return isActiveUser() && userProfile().role == 'admin';
+    }
+
+    function isActiveWorker() {
+      return isActiveUser() && userProfile().role == 'worker';
+    }
+
+    function isAssignedWorker(taskData) {
+      return isActiveWorker() &&
+        request.auth.uid in taskData.assignedWorkerIds;
+    }
+
+    function isValidWorkerTaskUpdate() {
+      let changedKeys = request.resource.data.diff(resource.data).affectedKeys();
+      let newStatus = request.resource.data.status;
+      let newProgress = request.resource.data.progressPercent;
+      let completedOk = !('completedDate' in changedKeys) ||
+        (newStatus == 'completed' && request.resource.data.completedDate == request.time);
+
+      return changedKeys.hasOnly(['progressPercent', 'status', 'updatedAt', 'completedDate']) &&
+        request.resource.data.updatedAt == request.time &&
+        newProgress is int &&
+        newProgress >= 0 &&
+        newProgress <= 100 &&
+        newStatus in ['pending', 'inProgress', 'completed'] &&
+        completedOk;
+    }
+
+    function isValidProductWrite(isCreate) {
+      let d = request.resource.data;
+      let tsOk = isCreate
+        ? (d.createdAt == request.time && d.updatedAt == request.time)
+        : (d.updatedAt == request.time &&
+           !('createdAt' in d.diff(resource.data).affectedKeys()));
+
+      return d.name is string && d.name.size() > 0 &&
+        d.sku is string && d.sku.size() > 0 &&
+        d.quantity is int && d.quantity >= 0 &&
+        d.minStockLevel is int && d.minStockLevel >= 0 &&
+        (d.unitPrice is int || d.unitPrice is float) && d.unitPrice >= 0 &&
+        tsOk;
+    }
+
+    function isValidZoneWrite(isCreate) {
+      let d = request.resource.data;
+      let tsOk = isCreate
+        ? (d.createdAt == request.time && d.updatedAt == request.time)
+        : (d.updatedAt == request.time &&
+           !('createdAt' in d.diff(resource.data).affectedKeys()));
+
+      return d.name is string && d.name.size() > 0 &&
+        d.code is string && d.code.size() > 0 &&
+        d.capacity is int && d.capacity > 0 &&
+        d.currentOccupancy is int && d.currentOccupancy >= 0 &&
+        tsOk;
+    }
+
+    function isActiveUserDoc(uid) {
+      return exists(/databases/$(database)/documents/users/$(uid)) &&
+        isStatusActive(get(/databases/$(database)/documents/users/$(uid)).data);
+    }
+
+    function hasActiveRole(uid, role) {
+      return isActiveUserDoc(uid) &&
+        get(/databases/$(database)/documents/users/$(uid)).data.role == role;
+    }
+
+    function isConversationParticipant(convData) {
+      return isActiveUser() &&
+        convData.participants is list &&
+        convData.participants.size() == 2 &&
+        request.auth.uid in convData.participants;
+    }
+
+    function isValidConversationCreate(conversationId) {
+      let d = request.resource.data;
+      let orderedParticipants = d.adminId < d.workerId
+        ? [d.adminId, d.workerId]
+        : [d.workerId, d.adminId];
+      let expectedId = d.adminId < d.workerId
+        ? (d.adminId + '_' + d.workerId)
+        : (d.workerId + '_' + d.adminId);
+
+      return isActiveUser() &&
+        d.keys().hasOnly([
+          'id',
+          'participants',
+          'adminId',
+          'workerId',
+          'lastMessage',
+          'lastSenderId',
+          'lastMessageAt',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        d.id == conversationId &&
+        conversationId == expectedId &&
+        d.adminId is string &&
+        d.workerId is string &&
+        d.adminId != d.workerId &&
+        d.participants == orderedParticipants &&
+        request.auth.uid in d.participants &&
+        hasActiveRole(d.adminId, 'admin') &&
+        hasActiveRole(d.workerId, 'worker') &&
+        d.lastMessage is string &&
+        d.lastSenderId is string &&
+        d.createdAt == request.time &&
+        d.updatedAt == request.time &&
+        d.lastMessageAt == request.time;
+    }
+
+    function isValidConversationUpdate() {
+      let d = request.resource.data;
+      let changedKeys = d.diff(resource.data).affectedKeys();
+      return isConversationParticipant(resource.data) &&
+        changedKeys.hasOnly(['lastMessage', 'lastSenderId', 'lastMessageAt', 'updatedAt']) &&
+        d.lastMessage is string &&
+        d.lastMessage.size() <= 2000 &&
+        d.lastSenderId == request.auth.uid &&
+        d.lastMessageAt == request.time &&
+        d.updatedAt == request.time;
+    }
+
+    function conversationData(conversationId) {
+      return get(/databases/$(database)/documents/conversations/$(conversationId)).data;
+    }
+
+    function isParentConversationParticipant(conversationId) {
+      return isActiveUser() &&
+        exists(/databases/$(database)/documents/conversations/$(conversationId)) &&
+        isConversationParticipant(conversationData(conversationId));
+    }
+
+    function isValidMessageCreate(conversationId, messageId) {
+      let d = request.resource.data;
+      let conv = conversationData(conversationId);
+      return isParentConversationParticipant(conversationId) &&
+        d.keys().hasOnly([
+          'id',
+          'conversationId',
+          'senderId',
+          'recipientId',
+          'senderName',
+          'isSenderAdmin',
+          'message',
+          'isRead',
+          'readAt',
+          'createdAt'
+        ]) &&
+        d.id == messageId &&
+        d.conversationId == conversationId &&
+        d.senderId == request.auth.uid &&
+        d.recipientId is string &&
+        d.recipientId != request.auth.uid &&
+        d.recipientId in conv.participants &&
+        d.senderName is string &&
+        d.senderName.size() > 0 &&
+        d.senderName.size() <= 120 &&
+        d.isSenderAdmin == (userProfile().role == 'admin') &&
+        d.message is string &&
+        d.message.size() > 0 &&
+        d.message.size() <= 2000 &&
+        d.isRead == false &&
+        (!('readAt' in d) || d.readAt == null) &&
+        d.createdAt == request.time;
+    }
+
+    function isValidMessageReadReceipt(conversationId) {
+      let d = request.resource.data;
+      let changedKeys = d.diff(resource.data).affectedKeys();
+      return isParentConversationParticipant(conversationId) &&
+        request.auth.uid == resource.data.recipientId &&
+        request.auth.uid != resource.data.senderId &&
+        changedKeys.hasOnly(['isRead', 'readAt']) &&
+        resource.data.isRead == false &&
+        d.isRead == true &&
+        d.readAt == request.time;
+    }
+
+    function isValidAlertCreate(alertId) {
+      let d = request.resource.data;
+      return isActiveAdmin() &&
+        d.keys().hasOnly([
+          'id',
+          'targetUserId',
+          'title',
+          'body',
+          'type',
+          'taskId',
+          'relatedEntityId',
+          'relatedEntityType',
+          'createdByUserId',
+          'isRead',
+          'readAt',
+          'createdAt'
+        ]) &&
+        d.id == alertId &&
+        d.targetUserId is string &&
+        d.targetUserId.size() > 0 &&
+        isActiveUserDoc(d.targetUserId) &&
+        d.title is string &&
+        d.title.size() > 0 &&
+        d.title.size() <= 160 &&
+        d.body is string &&
+        d.body.size() > 0 &&
+        d.body.size() <= 500 &&
+        d.type in ['taskAssigned', 'taskUpdated', 'taskDeadline', 'lowStock', 'vehicleAlert', 'info'] &&
+        d.taskId is string &&
+        d.taskId.size() > 0 &&
+        existsAfter(/databases/$(database)/documents/tasks/$(d.taskId)) &&
+        (d.type != 'taskAssigned' ||
+          (getAfter(/databases/$(database)/documents/tasks/$(d.taskId)).data.assignedWorkerIds is list &&
+           d.targetUserId in getAfter(/databases/$(database)/documents/tasks/$(d.taskId)).data.assignedWorkerIds)) &&
+        d.relatedEntityId == d.taskId &&
+        d.relatedEntityType == 'task' &&
+        (!('createdByUserId' in d) || d.createdByUserId == request.auth.uid) &&
+        d.isRead == false &&
+        (!('readAt' in d) || d.readAt == null) &&
+        d.createdAt == request.time;
+    }
+
+    function isValidAlertReadUpdate() {
+      let d = request.resource.data;
+      let changedKeys = d.diff(resource.data).affectedKeys();
+      return isActiveUser() &&
+        request.auth.uid == resource.data.targetUserId &&
+        changedKeys.hasOnly(['isRead', 'readAt']) &&
+        resource.data.isRead == false &&
+        d.isRead == true &&
+        d.readAt == request.time;
+    }
+
+    function isValidVehicleWrite(vehicleId, isCreate) {
+      let d = request.resource.data;
+      let tsOk = isCreate
+        ? (d.id == vehicleId && d.createdAt == request.time && d.updatedAt == request.time)
+        : (d.updatedAt == request.time &&
+           !('id' in d.diff(resource.data).affectedKeys()) &&
+           !('createdAt' in d.diff(resource.data).affectedKeys()));
+
+      return d.name is string && d.name.size() > 0 &&
+        d.registrationNumber is string && d.registrationNumber.size() > 0 &&
+        d.type in ['forklift', 'truck', 'van', 'dolly', 'crane'] &&
+        d.status in ['available', 'inUse', 'maintenance', 'outOfService'] &&
+        (d.capacity is int || d.capacity is float) && d.capacity > 0 &&
+        d.currentLoadUnits is int && d.currentLoadUnits >= 0 &&
+        tsOk;
+    }
+
+    function isValidInboundCreate(orderId) {
+      let d = request.resource.data;
+      return d.id == orderId &&
+        d.supplierName is string && d.supplierName.size() > 0 && d.supplierName.size() <= 160 &&
+        d.vehicleId is string && d.vehicleId.size() > 0 &&
+        existsAfter(/databases/$(database)/documents/vehicles/$(d.vehicleId)) &&
+        d.items is list &&
+        d.status in ['pending', 'inTransit'] &&
+        (!('actualArrival' in d) || d.actualArrival == null) &&
+        d.createdAt == request.time &&
+        d.updatedAt == request.time;
+    }
+
+    function isValidInboundUpdate() {
+      let d = request.resource.data;
+      let changedKeys = d.diff(resource.data).affectedKeys();
+      let notYetArrived = resource.data.status in ['pending', 'inTransit'] &&
+        (!('actualArrival' in resource.data) || resource.data.actualArrival == null);
+      let validVehicle = d.vehicleId is string && d.vehicleId.size() > 0 &&
+        existsAfter(/databases/$(database)/documents/vehicles/$(d.vehicleId));
+
+      let isArrival = changedKeys.hasOnly(['status', 'actualArrival', 'updatedAt']) &&
+        d.status == 'received' &&
+        d.actualArrival == request.time &&
+        d.updatedAt == request.time;
+
+      let isPreArrivalUpdate = !('id' in changedKeys) &&
+        !('createdAt' in changedKeys) &&
+        !('actualArrival' in changedKeys) &&
+        d.status in ['pending', 'inTransit'] &&
+        d.supplierName is string && d.supplierName.size() > 0 &&
+        d.updatedAt == request.time;
+
+      return notYetArrived && validVehicle && (isArrival || isPreArrivalUpdate);
+    }
+
+    function isValidOutboundCreate(orderId) {
+      let d = request.resource.data;
+      return d.id == orderId &&
+        d.customerName is string && d.customerName.size() > 0 && d.customerName.size() <= 160 &&
+        d.deliveryAddress is string && d.deliveryAddress.size() > 0 &&
+        d.vehicleId is string && d.vehicleId.size() > 0 &&
+        existsAfter(/databases/$(database)/documents/vehicles/$(d.vehicleId)) &&
+        d.items is list &&
+        d.status in ['pending', 'picking', 'packed'] &&
+        (!('actualDispatch' in d) || d.actualDispatch == null) &&
+        d.createdAt == request.time &&
+        d.updatedAt == request.time;
+    }
+
+    function isValidOutboundUpdate() {
+      let d = request.resource.data;
+      let changedKeys = d.diff(resource.data).affectedKeys();
+      let notYetDeparted = resource.data.status in ['pending', 'picking', 'packed'] &&
+        (!('actualDispatch' in resource.data) || resource.data.actualDispatch == null);
+      let validVehicle = d.vehicleId is string && d.vehicleId.size() > 0 &&
+        existsAfter(/databases/$(database)/documents/vehicles/$(d.vehicleId));
+
+      let isDeparture = changedKeys.hasOnly(['status', 'actualDispatch', 'updatedAt']) &&
+        d.status == 'dispatched' &&
+        d.actualDispatch == request.time &&
+        d.updatedAt == request.time;
+
+      let isPreDepartureUpdate = !('id' in changedKeys) &&
+        !('createdAt' in changedKeys) &&
+        !('actualDispatch' in changedKeys) &&
+        d.status in ['pending', 'picking', 'packed'] &&
+        d.customerName is string && d.customerName.size() > 0 &&
+        d.updatedAt == request.time;
+
+      return notYetDeparted && validVehicle && (isDeparture || isPreDepartureUpdate);
+    }
+
+    function isValidWorkerSignupCreate(userId) {
+      let d = request.resource.data;
+      let hasValidEmail = 'email' in d &&
+        d.email is string &&
+        d.email.size() > 0 &&
+        d.email.size() <= 200;
+      let hasVerifiedPhone = 'phone' in d &&
+        d.phone is string &&
+        d.phone.size() > 0 &&
+        d.phone.size() <= 32 &&
+        'phone_number' in request.auth.token &&
+        request.auth.token.phone_number == d.phone &&
+        (!('email' in d) || (d.email is string && d.email.size() <= 200));
+
+      return isSignedIn() &&
+        request.auth.uid == userId &&
+        d.keys().hasOnly([
+          'id',
+          'email',
+          'name',
+          'role',
+          'status',
+          'isActive',
+          'phone',
+          'department',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        d.id == userId &&
+        (hasValidEmail || hasVerifiedPhone) &&
+        d.name is string &&
+        d.name.size() > 0 &&
+        d.name.size() <= 120 &&
+        d.role == 'worker' &&
+        d.status == 'pending' &&
+        d.isActive == false &&
+        (!('phone' in d) || d.phone is string) &&
+        (!('department' in d) || d.department is string) &&
+        d.createdAt == request.time &&
+        d.updatedAt == request.time;
+    }
+
+    function isValidSelfPhoneLinkUpdate(userId) {
+      let d = request.resource.data;
+      let changedKeys = d.diff(resource.data).affectedKeys();
+      return isActiveUser() &&
+        request.auth.uid == userId &&
+        changedKeys.hasOnly(['phone', 'updatedAt']) &&
+        d.phone is string &&
+        d.phone.size() > 0 &&
+        d.phone.size() <= 32 &&
+        'phone_number' in request.auth.token &&
+        request.auth.token.phone_number == d.phone &&
+        d.updatedAt == request.time;
+    }
+
+    function isValidAdminWorkerStatusUpdate(userId) {
+      let d = request.resource.data;
+      let changedKeys = d.diff(resource.data).affectedKeys();
+      let validActivate = d.status == 'active' &&
+        d.isActive == true &&
+        d.approvedBy == request.auth.uid &&
+        d.approvedAt == request.time &&
+        changedKeys.hasOnly(['status', 'isActive', 'approvedBy', 'approvedAt', 'updatedAt']);
+      let validDeactivate = d.status == 'inactive' &&
+        d.isActive == false &&
+        changedKeys.hasOnly(['status', 'isActive', 'updatedAt']);
+
+      return isActiveAdmin() &&
+        request.auth.uid != userId &&
+        resource.data.role == 'worker' &&
+        d.role == 'worker' &&
+        d.updatedAt == request.time &&
+        (validActivate || validDeactivate);
+    }
+
+    function isValidTaskActivityForAdmin(d) {
+      let postTask = getAfter(/databases/$(database)/documents/tasks/$(d.taskId)).data;
+      return (d.eventType == 'task_completed' &&
+          postTask.status == 'completed' &&
+          postTask.updatedAt == request.time) ||
+        (d.eventType in ['task_assigned', 'task_reassigned'] &&
+          postTask.assignedWorkerIds is list &&
+          postTask.assignedWorkerIds.size() > 0 &&
+          postTask.updatedAt == request.time);
+    }
+
+    function isValidTaskActivityForWorker(d) {
+      let postTask = getAfter(/databases/$(database)/documents/tasks/$(d.taskId)).data;
+      return d.eventType == 'task_completed' &&
+        exists(/databases/$(database)/documents/tasks/$(d.taskId)) &&
+        get(/databases/$(database)/documents/tasks/$(d.taskId)).data.status != 'completed' &&
+        postTask.assignedWorkerIds is list &&
+        request.auth.uid in postTask.assignedWorkerIds &&
+        postTask.status == 'completed' &&
+        postTask.updatedAt == request.time &&
+        postTask.completedDate == request.time;
+    }
+
+    function isValidActivityLogCreate(logId) {
+      let d = request.resource.data;
+      return d.id == logId &&
+        d.actorUid is string &&
+        d.actorUid == request.auth.uid &&
+        d.actorId is string &&
+        d.actorId == request.auth.uid &&
+        d.actorName is string &&
+        d.actorName.size() > 0 &&
+        d.entityType == 'task' &&
+        d.taskId is string &&
+        d.taskId.size() > 0 &&
+        d.entityId == d.taskId &&
+        d.entityName is string &&
+        d.entityName.size() > 0 &&
+        d.action is string &&
+        d.action.size() > 0 &&
+        d.timestamp == request.time &&
+        d.createdAt == request.time &&
+        existsAfter(/databases/$(database)/documents/tasks/$(d.taskId)) &&
+        ((isActiveAdmin() && isValidTaskActivityForAdmin(d)) ||
+          (isActiveWorker() && isValidTaskActivityForWorker(d)));
+    }
+
+    function isValidWorkerPresenceWrite(workerId) {
+      let d = request.resource.data;
+      return isActiveWorker() &&
+        request.auth.uid == workerId &&
+        d.keys().hasOnly([
+          'uid',
+          'userId',
+          'name',
+          'status',
+          'lastHeartbeatAt',
+          'updatedAt'
+        ]) &&
+        d.uid == request.auth.uid &&
+        d.userId == request.auth.uid &&
+        d.name is string &&
+        d.name.size() > 0 &&
+        d.name.size() <= 120 &&
+        d.status in ['online', 'inactive'] &&
+        d.lastHeartbeatAt == request.time &&
+        d.updatedAt == request.time;
+    }
+
+    // Signed-in users can read their own profile; active admins can manage worker
+    // onboarding/activation; new accounts can create only their own pending worker profile.
+    match /users/{userId} {
+      allow get: if isSignedIn() && (
+        request.auth.uid == userId ||
+        isActiveAdmin() ||
+        (isActiveUser() && resource.data.role == 'admin' && resource.data.isActive == true)
+      );
+      allow list: if isActiveAdmin() ||
+        (isActiveUser() && resource.data.role == 'admin' && resource.data.isActive == true);
+      allow create: if isValidWorkerSignupCreate(userId);
+      allow update: if isValidAdminWorkerStatusUpdate(userId) || isValidSelfPhoneLinkUpdate(userId);
+      allow delete: if false;
+
+      // Per-device FCM registration tokens; active owners can register/refresh,
+      // and signed-in owners can read/remove their own device tokens on logout.
+      match /fcm_tokens/{tokenId} {
+        allow read, delete: if isSignedIn() && request.auth.uid == userId;
+        allow create, update: if isActiveUser() &&
+          request.auth.uid == userId &&
+          request.resource.data.keys().hasOnly([
+            'token',
+            'uid',
+            'platform',
+            'updatedAt'
+          ]) &&
+          request.resource.data.uid == request.auth.uid &&
+          request.resource.data.token is string &&
+          request.resource.data.token.size() >= 20 &&
+          request.resource.data.token.size() <= 512 &&
+          request.resource.data.platform in ['android', 'ios', 'web'] &&
+          request.resource.data.updatedAt == request.time;
+      }
+    }
+
+    // Active admins manage all tasks; active workers read only tasks assigned
+    // to their UID and update only progress, status, and server timestamps.
+    match /tasks/{taskId} {
+      allow read: if isActiveAdmin() || isAssignedWorker(resource.data);
+      allow create, delete: if isActiveAdmin();
+      allow update: if isActiveAdmin() ||
+        (isAssignedWorker(resource.data) && isValidWorkerTaskUpdate());
+
+      // Separately validated write path for task comments.
+      match /comments/{commentId} {
+        allow read: if isActiveAdmin() ||
+          (isActiveWorker() &&
+            exists(/databases/$(database)/documents/tasks/$(taskId)) &&
+            isAssignedWorker(get(/databases/$(database)/documents/tasks/$(taskId)).data));
+
+        allow create: if (isActiveAdmin() ||
+            (isActiveWorker() &&
+              exists(/databases/$(database)/documents/tasks/$(taskId)) &&
+              isAssignedWorker(get(/databases/$(database)/documents/tasks/$(taskId)).data))) &&
+          request.resource.data.keys().hasOnly([
+            'id',
+            'authorId',
+            'authorName',
+            'message',
+            'createdAt'
+          ]) &&
+          request.resource.data.authorId == request.auth.uid &&
+          request.resource.data.authorName is string &&
+          request.resource.data.authorName.size() > 0 &&
+          request.resource.data.message is string &&
+          request.resource.data.message.size() > 0 &&
+          request.resource.data.message.size() <= 1000 &&
+          request.resource.data.createdAt == request.time;
+
+        allow update, delete: if isActiveAdmin();
+      }
+    }
+
+    // Products: active admins and active workers can read; only active admins
+    // can create, update, or delete, with server timestamps and non-negative stock.
+    match /products/{productId} {
+      allow read: if isActiveUser();
+      allow create: if isActiveAdmin() && isValidProductWrite(true);
+      allow update: if isActiveAdmin() && isValidProductWrite(false);
+      allow delete: if isActiveAdmin();
+    }
+
+    // Zones: active admins and active workers can read; only active admins
+    // can create, update, or delete, with server timestamps.
+    match /zones/{zoneId} {
+      allow read: if isActiveUser();
+      allow create: if isActiveAdmin() && isValidZoneWrite(true);
+      allow update: if isActiveAdmin() && isValidZoneWrite(false);
+      allow delete: if isActiveAdmin();
+    }
+
+    // Direct 1-to-1 admin-worker conversations and messages.
+    match /conversations/{conversationId} {
+      allow get: if isActiveUser() &&
+        (resource == null || isConversationParticipant(resource.data));
+      allow list: if isActiveUser() &&
+        request.auth.uid in resource.data.participants;
+      allow create: if isValidConversationCreate(conversationId);
+      allow update: if isValidConversationUpdate();
+      allow delete: if false;
+
+      match /messages/{messageId} {
+        allow read: if isParentConversationParticipant(conversationId);
+        allow create: if isValidMessageCreate(conversationId, messageId);
+        allow update: if isValidMessageReadReceipt(conversationId);
+        allow delete: if false;
+      }
+    }
+
+    // Task alerts: active admins create alerts atomically with tasks;
+    // active recipients read only their own alerts and can only mark them read.
+    match /alerts/{alertId} {
+      allow read: if isActiveUser() &&
+        resource.data.targetUserId == request.auth.uid;
+      allow create: if isValidAlertCreate(alertId);
+      allow update: if isValidAlertReadUpdate();
+      allow delete: if false;
+    }
+
+    // Vehicles: active admins can manage fleet records.
+    match /vehicles/{vehicleId} {
+      allow read: if isActiveAdmin();
+      allow create: if isActiveAdmin() && isValidVehicleWrite(vehicleId, true);
+      allow update: if isActiveAdmin() && isValidVehicleWrite(vehicleId, false);
+      allow delete: if isActiveAdmin();
+    }
+
+    // Inbound orders: active admins create vehicle-linked orders and record arrival
+    // once with a server timestamp.
+    match /inbound_orders/{orderId} {
+      allow read: if isActiveAdmin();
+      allow create: if isActiveAdmin() && isValidInboundCreate(orderId);
+      allow update: if isActiveAdmin() && isValidInboundUpdate();
+      allow delete: if isActiveAdmin();
+    }
+
+    // Outbound orders: active admins create vehicle-linked orders and record
+    // departure once with a server timestamp.
+    match /outbound_orders/{orderId} {
+      allow read: if isActiveAdmin();
+      allow create: if isActiveAdmin() && isValidOutboundCreate(orderId);
+      allow update: if isActiveAdmin() && isValidOutboundUpdate();
+      allow delete: if isActiveAdmin();
+    }
+
+    // Activity logs: active admins read; task assignment/reassignment/completion
+    // events are created atomically with their task change. Active workers may
+    // record only their own task completion event.
+    match /activity_logs/{logId} {
+      allow read: if isActiveAdmin();
+      allow create: if isValidActivityLogCreate(logId);
+      allow update, delete: if false;
+    }
+
+    // Worker presence: active admins read all presence records; active workers
+    // can write only their own heartbeat record with server timestamps.
+    match /worker_presence/{workerId} {
+      allow read: if isActiveAdmin();
+      allow create, update: if isValidWorkerPresenceWrite(workerId);
+      allow delete: if false;
+    }
+
+    // Backend push notification dispatch deduplication logs; Admin SDK only.
+    match /notification_dispatch/{eventId} {
+      allow read, write: if false;
+    }
+
+    // Deny all other access by default.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

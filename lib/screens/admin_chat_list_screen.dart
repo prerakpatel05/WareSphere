@@ -1,108 +1,146 @@
-import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:waresphere/models/chat_message.dart';
+import 'package:waresphere/models/user.dart';
 import 'package:waresphere/providers/auth_provider.dart';
-import 'package:waresphere/providers/worker_provider.dart';
-import 'package:waresphere/models/worker.dart';
-import 'package:waresphere/services/chat_service.dart';
+import 'package:waresphere/providers/chat_provider.dart';
 import 'package:waresphere/screens/chat_screen.dart';
+import 'package:waresphere/theme.dart';
 import 'package:waresphere/utils/helpers.dart';
+import 'package:waresphere/widgets/empty_state.dart';
+import 'package:waresphere/widgets/wms_ui.dart';
 
-/// Admin's conversation list — one entry per worker with unread badge.
+/// Admin's live conversation list — one entry per active Firestore worker with unread badge.
 class AdminChatListScreen extends StatefulWidget {
-  const AdminChatListScreen({super.key});
+  final bool embedded;
+  final VoidCallback? onMenuPressed;
+
+  const AdminChatListScreen({
+    super.key,
+    this.embedded = false,
+    this.onMenuPressed,
+  });
 
   @override
   State<AdminChatListScreen> createState() => _AdminChatListScreenState();
 }
 
 class _AdminChatListScreenState extends State<AdminChatListScreen> {
-  Map<String, int> _unreadCounts = {};
-  Timer? _pollTimer;
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      context.read<WorkerProvider>().loadWorkers();
-      _refreshUnread();
-    });
-    _pollTimer = Timer.periodic(const Duration(seconds: 5), (_) => _refreshUnread());
-  }
+  final _searchCtrl = TextEditingController();
+  String _query = '';
 
   @override
   void dispose() {
-    _pollTimer?.cancel();
+    _searchCtrl.dispose();
     super.dispose();
-  }
-
-  Future<void> _refreshUnread() async {
-    final adminId = context.read<AuthProvider>().currentUser?.id ?? '';
-    final workers = context.read<WorkerProvider>().workers;
-    final counts = <String, int>{};
-    for (final w in workers) {
-      final convId = 'global_${w.id}';
-      counts[w.id] = await ChatService.instance.getUnreadCount(convId, adminId);
-    }
-    if (mounted) setState(() => _unreadCounts = counts);
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final workerProv = context.watch<WorkerProvider>();
-    final workers = workerProv.workers;
+    final auth = context.watch<AuthProvider>();
+    final chatProv = context.watch<ChatProvider>();
+    final adminId = auth.currentUser?.id ?? '';
+    final allWorkers = chatProv.partners;
+    final q = _query.trim().toLowerCase();
+    final workers = q.isEmpty
+        ? allWorkers
+        : allWorkers
+            .where((w) =>
+                w.name.toLowerCase().contains(q) ||
+                w.displayContact.toLowerCase().contains(q))
+            .toList();
 
     return Scaffold(
-      backgroundColor: theme.colorScheme.surface,
+      backgroundColor: theme.scaffoldBackgroundColor,
       appBar: AppBar(
+        automaticallyImplyLeading: !widget.embedded,
+        leading: widget.embedded && widget.onMenuPressed != null
+            ? IconButton(
+                icon: const Icon(Icons.menu_rounded),
+                tooltip: 'Open navigation menu',
+                onPressed: widget.onMenuPressed,
+              )
+            : null,
         title: const Text('Messages'),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.refresh_rounded),
-            onPressed: _refreshUnread,
-            tooltip: 'Refresh',
-          ),
-        ],
       ),
       body: SafeArea(
-        child: workerProv.isLoading
-            ? const Center(child: CircularProgressIndicator())
-            : workers.isEmpty
-                ? Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.people_outline_rounded, size: 56, color: theme.colorScheme.onSurface.withAlpha(60)),
-                        const SizedBox(height: 12),
-                        Text('No workers found', style: theme.textTheme.titleMedium),
-                      ],
-                    ),
+        child: chatProv.isLoading && allWorkers.isEmpty
+            ? ListView(
+                padding: const EdgeInsets.all(16),
+                children: const [
+                  WmsSkeletonBox(height: 76, radius: 16),
+                  SizedBox(height: 10),
+                  WmsSkeletonBox(height: 76, radius: 16),
+                  SizedBox(height: 10),
+                  WmsSkeletonBox(height: 76, radius: 16),
+                ],
+              )
+            : allWorkers.isEmpty
+                ? const EmptyState(
+                    icon: Icons.people_outline_rounded,
+                    title: 'No active workers found',
+                    subtitle:
+                        'Active warehouse workers will appear here for direct chat.',
                   )
-                : ListView.separated(
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    itemCount: workers.length,
-                    separatorBuilder: (_, __) => const Divider(height: 1, indent: 72),
-                    itemBuilder: (ctx, i) {
-                      final worker = workers[i];
-                      final unread = _unreadCounts[worker.id] ?? 0;
-                      return _WorkerChatTile(
-                        worker: worker,
-                        unreadCount: unread,
-                        onTap: () async {
-                          await Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) => ChatScreen(
-                                conversationId: 'global_${worker.id}',
-                                recipientName: worker.name,
+                : Column(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+                        child: WmsSearchField(
+                          controller: _searchCtrl,
+                          hintText: 'Search worker conversations',
+                          hasQuery: _query.isNotEmpty,
+                          onChanged: (v) => setState(() => _query = v),
+                          onClear: () => setState(() {
+                            _searchCtrl.clear();
+                            _query = '';
+                          }),
+                        ),
+                      ),
+                      Expanded(
+                        child: workers.isEmpty
+                            ? const EmptyState(
+                                icon: Icons.search_off_rounded,
+                                title: 'No matching workers',
+                                subtitle: 'Try another worker name or contact.',
+                              )
+                            : ListView.builder(
+                                padding: const EdgeInsets.fromLTRB(16, 6, 16, 20),
+                                itemCount: workers.length,
+                                itemBuilder: (ctx, i) {
+                                  final worker = workers[i];
+                                  final convId =
+                                      ChatConversation.directConversationId(
+                                    adminId,
+                                    worker.id,
+                                  );
+                                  final conv = chatProv.conversationById(convId);
+                                  final unread =
+                                      chatProv.unreadCountWithUser(worker.id);
+                                  return _WorkerChatTile(
+                                    worker: worker,
+                                    lastMessage: conv?.lastMessage ?? '',
+                                    lastUpdated: conv?.updatedAt,
+                                    unreadCount: unread,
+                                    onTap: () {
+                                      if (adminId.isEmpty) return;
+                                      Navigator.push(
+                                        context,
+                                        MaterialPageRoute(
+                                          builder: (_) => ChatScreen(
+                                            conversationId: convId,
+                                            recipientId: worker.id,
+                                            recipientName: worker.name,
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                  );
+                                },
                               ),
-                            ),
-                          );
-                          _refreshUnread();
-                        },
-                      );
-                    },
+                      ),
+                    ],
                   ),
       ),
     );
@@ -110,12 +148,16 @@ class _AdminChatListScreenState extends State<AdminChatListScreen> {
 }
 
 class _WorkerChatTile extends StatelessWidget {
-  final Worker worker;
+  final User worker;
+  final String lastMessage;
+  final DateTime? lastUpdated;
   final int unreadCount;
   final VoidCallback onTap;
 
   const _WorkerChatTile({
     required this.worker,
+    required this.lastMessage,
+    this.lastUpdated,
     required this.unreadCount,
     required this.onTap,
   });
@@ -123,69 +165,108 @@ class _WorkerChatTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final statusColor = _statusColor(worker.status);
+    final subtitleText = lastMessage.isNotEmpty
+        ? lastMessage
+        : (worker.department?.isNotEmpty == true
+            ? worker.department!
+            : worker.displayContact);
 
-    return ListTile(
+    return WmsSurfaceCard(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       onTap: onTap,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-      leading: Stack(
+      borderColor: unreadCount > 0
+          ? WareSphereColors.mustard.withAlpha(140)
+          : null,
+      child: Row(
         children: [
-          CircleAvatar(
-            radius: 24,
-            backgroundColor: theme.colorScheme.primaryContainer,
-            child: Text(
-              initials(worker.name),
-              style: TextStyle(fontWeight: FontWeight.bold, color: theme.colorScheme.onPrimaryContainer),
-            ),
-          ),
-          Positioned(
-            right: 0, bottom: 0,
-            child: Container(
-              width: 12, height: 12,
-              decoration: BoxDecoration(
-                color: statusColor,
-                shape: BoxShape.circle,
-                border: Border.all(color: theme.colorScheme.surface, width: 2),
+          Stack(
+            children: [
+              WmsAvatar(name: worker.name, radius: 24),
+              Positioned(
+                right: 0,
+                bottom: 0,
+                child: Container(
+                  width: 12,
+                  height: 12,
+                  decoration: BoxDecoration(
+                    color: worker.isActive
+                        ? WareSphereColors.success
+                        : WareSphereColors.secondaryText,
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: theme.cardTheme.color ?? theme.colorScheme.surface,
+                      width: 2,
+                    ),
+                  ),
+                ),
               ),
+            ],
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        worker.name,
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    if (lastUpdated != null)
+                      Text(
+                        timeAgo(lastUpdated!),
+                        style: theme.textTheme.bodySmall,
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  subtitleText,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    fontWeight:
+                        unreadCount > 0 ? FontWeight.w600 : FontWeight.w400,
+                    color: unreadCount > 0
+                        ? theme.colorScheme.onSurface
+                        : null,
+                  ),
+                ),
+              ],
             ),
           ),
+          const SizedBox(width: 10),
+          if (unreadCount > 0)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+              decoration: BoxDecoration(
+                color: WareSphereColors.mustard,
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Text(
+                '$unreadCount',
+                style: const TextStyle(
+                  color: WareSphereColors.charcoal,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            )
+          else
+            Icon(
+              Icons.chevron_right_rounded,
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
         ],
       ),
-      title: Text(worker.name, style: const TextStyle(fontWeight: FontWeight.w600)),
-      subtitle: Text(
-        '${_roleLabel(worker.role)} • ${worker.status.name}',
-        style: TextStyle(fontSize: 12, color: theme.colorScheme.onSurface.withAlpha(150)),
-      ),
-      trailing: unreadCount > 0
-          ? Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-              decoration: BoxDecoration(
-                color: theme.colorScheme.primary,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Text('$unreadCount', style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold)),
-            )
-          : Icon(Icons.chevron_right_rounded, color: theme.colorScheme.onSurface.withAlpha(80)),
     );
-  }
-
-  Color _statusColor(WorkerStatus s) {
-    switch (s) {
-      case WorkerStatus.available: return Colors.green;
-      case WorkerStatus.busy: return Colors.orange;
-      case WorkerStatus.onBreak: return Colors.blue;
-      case WorkerStatus.offDuty: return Colors.grey;
-    }
-  }
-
-  String _roleLabel(WorkerRole r) {
-    switch (r) {
-      case WorkerRole.picker: return 'Picker';
-      case WorkerRole.packer: return 'Packer';
-      case WorkerRole.loader: return 'Loader';
-      case WorkerRole.forkliftOperator: return 'Forklift Op.';
-      case WorkerRole.supervisor: return 'Supervisor';
-      case WorkerRole.auditor: return 'Auditor';
-    }
   }
 }

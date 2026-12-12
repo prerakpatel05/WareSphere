@@ -1,25 +1,31 @@
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
+import 'package:waresphere/models/product.dart';
 import 'package:waresphere/providers/inventory_provider.dart';
 import 'package:waresphere/providers/zone_provider.dart';
-import 'package:waresphere/models/product.dart';
-import 'package:intl/intl.dart';
+import 'package:waresphere/theme.dart';
+import 'package:waresphere/widgets/empty_state.dart';
+import 'package:waresphere/widgets/wms_ui.dart';
 
 /// Worker-facing Item Locator — search any product by name/SKU and see its zone.
 class WorkerItemLocatorScreen extends StatefulWidget {
   const WorkerItemLocatorScreen({super.key});
   @override
-  State<WorkerItemLocatorScreen> createState() => _WorkerItemLocatorScreenState();
+  State<WorkerItemLocatorScreen> createState() =>
+      _WorkerItemLocatorScreenState();
 }
 
 class _WorkerItemLocatorScreenState extends State<WorkerItemLocatorScreen> {
   final _searchCtrl = TextEditingController();
   String _query = '';
+  String _selectedCategory = 'All';
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       context.read<InventoryProvider>().loadProducts();
       context.read<ZoneProvider>().loadZones();
     });
@@ -37,15 +43,19 @@ class _WorkerItemLocatorScreenState extends State<WorkerItemLocatorScreen> {
     final invProv = context.watch<InventoryProvider>();
     final zoneProv = context.watch<ZoneProvider>();
 
-    final results = _query.isEmpty
-        ? invProv.allProducts
-        : invProv.allProducts.where((p) {
-            final q = _query.toLowerCase();
-            return p.name.toLowerCase().contains(q) || p.sku.toLowerCase().contains(q);
-          }).toList();
+    final categories = ['All', ...invProv.categories];
+    final results = invProv.allProducts.where((p) {
+      if (_selectedCategory != 'All' && p.category != _selectedCategory) {
+        return false;
+      }
+      if (_query.isEmpty) return true;
+      final q = _query.toLowerCase();
+      return p.name.toLowerCase().contains(q) ||
+          p.sku.toLowerCase().contains(q);
+    }).toList();
 
     return Scaffold(
-      backgroundColor: theme.colorScheme.surface,
+      backgroundColor: theme.scaffoldBackgroundColor,
       appBar: AppBar(
         automaticallyImplyLeading: false,
         title: const Text('Find Item'),
@@ -53,55 +63,76 @@ class _WorkerItemLocatorScreenState extends State<WorkerItemLocatorScreen> {
       body: SafeArea(
         child: Column(
           children: [
-            // Search bar
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-              child: TextField(
+              child: WmsSearchField(
                 controller: _searchCtrl,
-                autofocus: false,
-                decoration: InputDecoration(
-                  hintText: 'Search by name or SKU...',
-                  prefixIcon: const Icon(Icons.search_rounded),
-                  suffixIcon: _query.isNotEmpty
-                      ? IconButton(icon: const Icon(Icons.clear_rounded), onPressed: () { _searchCtrl.clear(); setState(() => _query = ''); })
-                      : null,
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: BorderSide.none),
-                  filled: true,
-                  fillColor: theme.colorScheme.surfaceVariant,
-                  contentPadding: const EdgeInsets.symmetric(vertical: 12),
-                ),
+                hintText: 'Search by name or SKU...',
+                hasQuery: _query.isNotEmpty,
                 onChanged: (v) => setState(() => _query = v),
+                onClear: () {
+                  _searchCtrl.clear();
+                  setState(() => _query = '');
+                },
               ),
             ),
-
-            // Result count
-            if (_query.isNotEmpty)
+            if (categories.length > 1)
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: Row(
+                  children: categories.map((cat) {
+                    return Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: ChoiceChip(
+                        label: Text(cat),
+                        selected: _selectedCategory == cat,
+                        onSelected: (_) =>
+                            setState(() => _selectedCategory = cat),
+                      ),
+                    );
+                  }).toList(),
+                ),
+              ),
+            if (_query.isNotEmpty || _selectedCategory != 'All')
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
                 child: Align(
                   alignment: Alignment.centerLeft,
-                  child: Text('${results.length} result${results.length == 1 ? '' : 's'}',
-                      style: TextStyle(fontSize: 12, color: theme.colorScheme.onSurface.withAlpha(150))),
+                  child: Text(
+                    '${results.length} result${results.length == 1 ? '' : 's'}',
+                    style: theme.textTheme.bodySmall,
+                  ),
                 ),
               ),
-
             Expanded(
-              child: invProv.isLoading
-                  ? const Center(child: CircularProgressIndicator())
+              child: invProv.isLoading && invProv.allProducts.isEmpty
+                  ? ListView(
+                      padding: const EdgeInsets.all(16),
+                      children: const [
+                        WmsSkeletonBox(height: 92, radius: 18),
+                        SizedBox(height: 10),
+                        WmsSkeletonBox(height: 92, radius: 18),
+                      ],
+                    )
                   : results.isEmpty
-                      ? Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
-                          Icon(Icons.search_off_rounded, size: 56, color: theme.colorScheme.onSurface.withAlpha(60)),
-                          const SizedBox(height: 12),
-                          Text(_query.isEmpty ? 'Start typing to search' : 'No items found for "$_query"',
-                              style: theme.textTheme.titleSmall?.copyWith(color: theme.colorScheme.onSurface.withAlpha(130))),
-                        ]))
+                      ? EmptyState(
+                          icon: Icons.search_off_rounded,
+                          title: _query.isEmpty
+                              ? 'No items available'
+                              : 'No items found for "$_query"',
+                          subtitle: 'Try searching another SKU or category.',
+                        )
                       : ListView.builder(
-                          padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                          padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
                           itemCount: results.length,
                           itemBuilder: (ctx, i) {
                             final p = results[i];
                             final zone = zoneProv.findById(p.zoneId);
-                            return _ItemCard(product: p, zoneName: zone?.name ?? 'Unknown Zone', theme: theme);
+                            return _ItemCard(
+                              product: p,
+                              zoneName: zone?.name ?? 'Unknown Zone',
+                            );
                           },
                         ),
             ),
@@ -115,67 +146,94 @@ class _WorkerItemLocatorScreenState extends State<WorkerItemLocatorScreen> {
 class _ItemCard extends StatelessWidget {
   final Product product;
   final String zoneName;
-  final ThemeData theme;
-  const _ItemCard({required this.product, required this.zoneName, required this.theme});
+  const _ItemCard({required this.product, required this.zoneName});
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      margin: const EdgeInsets.only(bottom: 10),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: product.isLowStock ? theme.colorScheme.errorContainer : theme.colorScheme.primaryContainer,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Icon(
-                Icons.inventory_2_rounded,
-                color: product.isLowStock ? theme.colorScheme.error : theme.colorScheme.onPrimaryContainer,
-                size: 22,
-              ),
+    final theme = Theme.of(context);
+    return WmsSurfaceCard(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(14),
+      borderColor:
+          product.isLowStock ? WareSphereColors.error.withAlpha(110) : null,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: product.isLowStock
+                  ? WareSphereColors.error.withAlpha(24)
+                  : WareSphereColors.softMustard,
+              borderRadius: BorderRadius.circular(12),
             ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(product.name, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15), overflow: TextOverflow.ellipsis),
+            child: Icon(
+              Icons.inventory_2_rounded,
+              color: product.isLowStock
+                  ? WareSphereColors.error
+                  : WareSphereColors.charcoal,
+              size: 22,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  product.name,
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
                 const SizedBox(height: 2),
-                Text('SKU: ${product.sku}', style: TextStyle(fontSize: 12, color: theme.colorScheme.onSurface.withAlpha(150))),
-                const SizedBox(height: 6),
-                Wrap(spacing: 8, runSpacing: 4, children: [
-                  _tag(theme, Icons.location_on_rounded, zoneName, theme.colorScheme.secondary),
-                  _tag(theme, Icons.inventory_rounded, 'Qty: ${product.quantity}',
-                      product.isLowStock ? Colors.red : Colors.green),
-                  _tag(theme, Icons.category_rounded, product.category, theme.colorScheme.onSurface.withAlpha(150)),
-                  if (product.updatedAt != null)
-                    _tag(theme, Icons.access_time_rounded,
-                        'Updated ${DateFormat('h:mm a').format(product.updatedAt!)}',
-                        theme.colorScheme.onSurface.withAlpha(120)),
-                ]),
+                Text('SKU: ${product.sku}', style: theme.textTheme.bodySmall),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    WmsStatusPill.mustard(
+                      label: zoneName,
+                      icon: Icons.location_on_rounded,
+                    ),
+                    product.isLowStock
+                        ? WmsStatusPill.error(
+                            label: 'Qty: ${product.quantity}',
+                            icon: Icons.inventory_rounded,
+                          )
+                        : WmsStatusPill.success(
+                            label: 'Qty: ${product.quantity}',
+                            icon: Icons.inventory_rounded,
+                          ),
+                    WmsStatusPill.neutral(
+                      context: context,
+                      label: product.category,
+                      icon: Icons.category_rounded,
+                    ),
+                    if (product.updatedAt != null)
+                      WmsStatusPill.neutral(
+                        context: context,
+                        label:
+                            'Updated ${DateFormat('h:mm a').format(product.updatedAt!)}',
+                        icon: Icons.access_time_rounded,
+                      ),
+                  ],
+                ),
                 if (product.isLowStock) ...[
-                  const SizedBox(height: 6),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(color: theme.colorScheme.errorContainer, borderRadius: BorderRadius.circular(8)),
-                    child: Text('⚠️ Low Stock', style: TextStyle(fontSize: 11, color: theme.colorScheme.error, fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 8),
+                  WmsStatusPill.error(
+                    label: 'Low Stock Alert',
+                    icon: Icons.warning_amber_rounded,
                   ),
                 ],
-              ]),
+              ],
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
-
-  Widget _tag(ThemeData theme, IconData icon, String label, Color color) => Row(mainAxisSize: MainAxisSize.min, children: [
-    Icon(icon, size: 13, color: color),
-    const SizedBox(width: 3),
-    Flexible(child: Text(label, style: TextStyle(fontSize: 12, color: color), overflow: TextOverflow.ellipsis)),
-  ]);
 }

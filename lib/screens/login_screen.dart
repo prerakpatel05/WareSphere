@@ -1,14 +1,14 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:waresphere/providers/auth_provider.dart';
-import 'package:waresphere/models/user.dart';
-import 'package:waresphere/screens/admin_dashboard.dart';
-import 'package:waresphere/screens/worker_dashboard.dart';
 import 'package:waresphere/screens/signup_screen.dart';
+import 'package:waresphere/theme.dart';
 import 'package:waresphere/utils/constants.dart';
 import 'package:waresphere/utils/validators.dart';
+import 'package:waresphere/widgets/phone_otp_panel.dart';
+import 'package:waresphere/widgets/wms_ui.dart';
 
-/// Login screen with AuthProvider integration and signup navigation.
+/// Login screen backed by Firebase Email/Password and Phone OTP authentication.
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
   @override
@@ -20,6 +20,7 @@ class _LoginScreenState extends State<LoginScreen> {
   final _emailCtrl = TextEditingController();
   final _passwordCtrl = TextEditingController();
   bool _obscurePassword = true;
+  bool _usePhoneAuth = false;
 
   @override
   void dispose() {
@@ -34,14 +35,7 @@ class _LoginScreenState extends State<LoginScreen> {
     final ok = await auth.login(_emailCtrl.text.trim(), _passwordCtrl.text);
     if (!mounted) return;
     if (ok) {
-      Navigator.of(context).pushAndRemoveUntil(
-        MaterialPageRoute(
-          builder: (_) => auth.currentUser?.role == UserRole.admin
-              ? const AdminDashboard()
-              : const WorkerDashboard(),
-        ),
-        (route) => false,
-      );
+      Navigator.of(context).popUntil((route) => route.isFirst);
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -50,13 +44,7 @@ class _LoginScreenState extends State<LoginScreen> {
           behavior: SnackBarBehavior.floating,
         ),
       );
-      auth.clearError();
     }
-  }
-
-  void _quickFill(String email) {
-    _emailCtrl.text = email;
-    _passwordCtrl.text = AppConstants.demoPassword;
   }
 
   @override
@@ -65,188 +53,249 @@ class _LoginScreenState extends State<LoginScreen> {
     final auth = context.watch<AuthProvider>();
 
     return Scaffold(
-      backgroundColor: theme.colorScheme.surface,
+      backgroundColor: theme.scaffoldBackgroundColor,
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.all(32),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                // Logo â€” shrinks on small screens / when keyboard is open
-                Builder(builder: (context) {
-                  final screenH = MediaQuery.of(context).size.height;
-                  final keyboardH = MediaQuery.of(context).viewInsets.bottom;
-                  final showFullLogo = (screenH - keyboardH) > 550;
-                  return AnimatedSize(
-                    duration: const Duration(milliseconds: 200),
-                    child: showFullLogo
-                        ? Container(
-                            padding: const EdgeInsets.all(20),
-                            decoration: BoxDecoration(
-                              color: theme.colorScheme.primaryContainer,
-                              shape: BoxShape.circle,
-                            ),
-                            child: Icon(Icons.warehouse_rounded, size: 60, color: theme.colorScheme.primary),
-                          )
-                        : const SizedBox.shrink(),
-                  );
-                }),
-                const SizedBox(height: 16),
-                Text(
-                  AppConstants.appName,
-                  style: theme.textTheme.displaySmall?.copyWith(color: theme.colorScheme.primary, fontWeight: FontWeight.bold),
-                  textAlign: TextAlign.center,
-                ),
-                Text(
-                  AppConstants.appSubtitle,
-                  style: theme.textTheme.titleSmall?.copyWith(color: theme.colorScheme.onSurface.withAlpha(150)),
-                  textAlign: TextAlign.center,
-                ),
-                const SizedBox(height: 32),
-
-                // Form
-                Form(
-                  key: _formKey,
-                  child: Column(
-                    children: [
-                      TextFormField(
-                        controller: _emailCtrl,
-                        keyboardType: TextInputType.emailAddress,
-                        decoration: InputDecoration(
-                          labelText: 'Email',
-                          prefixIcon: const Icon(Icons.email_outlined),
-                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
-                          filled: true,
-                        ),
-                        validator: Validators.email,
-                      ),
-                      const SizedBox(height: 16),
-                      TextFormField(
-                        controller: _passwordCtrl,
-                        obscureText: _obscurePassword,
-                        decoration: InputDecoration(
-                          labelText: 'Password',
-                          prefixIcon: const Icon(Icons.lock_outline_rounded),
-                          suffixIcon: IconButton(
-                            icon: Icon(_obscurePassword ? Icons.visibility_outlined : Icons.visibility_off_outlined),
-                            onPressed: () => setState(() => _obscurePassword = !_obscurePassword),
-                          ),
-                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
-                          filled: true,
-                        ),
-                        validator: Validators.password,
-                        onFieldSubmitted: (_) => _handleLogin(),
-                      ),
-                      const SizedBox(height: 24),
-                      SizedBox(
-                        width: double.infinity,
-                        child: FilledButton(
-                          onPressed: auth.isLoading ? null : _handleLogin,
-                          style: FilledButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(vertical: 16),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                          ),
-                          child: auth.isLoading
-                              ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                              : const Text('Sign In', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-
-                const SizedBox(height: 16),
-                TextButton(
-                  onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const SignupScreen())),
-                  child: const Text("Don't have an account? Create one"),
-                ),
-
-                const SizedBox(height: 32),
-
-                // Demo credentials card
-                Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: theme.colorScheme.primaryContainer.withAlpha(120),
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: theme.colorScheme.primary.withAlpha(60)),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(children: [
-                        Icon(Icons.info_outline_rounded, size: 18, color: theme.colorScheme.primary),
-                        const SizedBox(width: 6),
-                        Text('Demo Credentials', style: theme.textTheme.titleSmall?.copyWith(color: theme.colorScheme.onPrimaryContainer, fontWeight: FontWeight.w700)),
-                      ]),
-                      const SizedBox(height: 10),
-                      _DemoTile(
-                        role: 'Admin',
-                        email: AppConstants.demoAdminEmail,
-                        password: AppConstants.demoPassword,
-                        onTap: () => _quickFill(AppConstants.demoAdminEmail),
-                        color: theme.colorScheme.primary,
-                      ),
-                      const SizedBox(height: 6),
-                      _DemoTile(
-                        role: 'Worker',
-                        email: AppConstants.demoWorkerEmail,
-                        password: AppConstants.demoPassword,
-                        onTap: () => _quickFill(AppConstants.demoWorkerEmail),
-                        color: theme.colorScheme.secondary,
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _DemoTile extends StatelessWidget {
-  final String role, email, password;
-  final VoidCallback onTap;
-  final Color color;
-  const _DemoTile({required this.role, required this.email, required this.password, required this.onTap, required this.color});
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(10),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        decoration: BoxDecoration(
-          color: color.withAlpha(25),
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: color.withAlpha(60)),
-        ),
-        child: Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-              decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(6)),
-              child: Text(role, style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold)),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 440),
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Text(email, style: theme.textTheme.bodySmall?.copyWith(fontWeight: FontWeight.w600)),
-                  Text('Password: $password', style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurface.withAlpha(150))),
+                  Builder(builder: (context) {
+                    final screenH = MediaQuery.sizeOf(context).height;
+                    final keyboardH = MediaQuery.viewInsetsOf(context).bottom;
+                    final showFullLogo = (screenH - keyboardH) > 540;
+                    return AnimatedSize(
+                      duration: const Duration(milliseconds: 220),
+                      child: showFullLogo
+                          ? Column(
+                              children: [
+                                Container(
+                                  width: 76,
+                                  height: 76,
+                                  decoration: BoxDecoration(
+                                    gradient: const LinearGradient(
+                                      colors: [
+                                        WareSphereColors.charcoal,
+                                        WareSphereColors.charcoalElevated,
+                                      ],
+                                      begin: Alignment.topLeft,
+                                      end: Alignment.bottomRight,
+                                    ),
+                                    borderRadius: BorderRadius.circular(22),
+                                    border: Border.all(
+                                      color: WareSphereColors.mustard
+                                          .withAlpha(110),
+                                      width: 1.5,
+                                    ),
+                                    boxShadow: [
+                                      BoxShadow(
+                                        color: WareSphereColors.charcoal
+                                            .withAlpha(35),
+                                        blurRadius: 16,
+                                        offset: const Offset(0, 6),
+                                      ),
+                                    ],
+                                  ),
+                                  child: const Icon(
+                                    Icons.warehouse_rounded,
+                                    size: 38,
+                                    color: WareSphereColors.mustard,
+                                  ),
+                                ),
+                                const SizedBox(height: 16),
+                              ],
+                            )
+                          : const SizedBox.shrink(),
+                    );
+                  }),
+                  Text(
+                    AppConstants.appName,
+                    style: theme.textTheme.headlineMedium?.copyWith(
+                      fontWeight: FontWeight.w800,
+                    ),
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    AppConstants.appSubtitle,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 24),
+
+                  WmsSurfaceCard(
+                    radius: WareSphereRadius.hero,
+                    padding: const EdgeInsets.all(20),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        SegmentedButton<bool>(
+                          segments: const [
+                            ButtonSegment<bool>(
+                              value: false,
+                              label: Text('Email'),
+                              icon: Icon(Icons.email_outlined, size: 18),
+                            ),
+                            ButtonSegment<bool>(
+                              value: true,
+                              label: Text('Phone'),
+                              icon: Icon(Icons.phone_outlined, size: 18),
+                            ),
+                          ],
+                          selected: {_usePhoneAuth},
+                          onSelectionChanged: auth.isLoading
+                              ? null
+                              : (selection) {
+                                  final nextPhone = selection.first;
+                                  if (nextPhone == _usePhoneAuth) return;
+                                  auth.resetPhoneAuthState();
+                                  setState(() => _usePhoneAuth = nextPhone);
+                                },
+                        ),
+                        const SizedBox(height: 20),
+
+                        if (auth.error != null) ...[
+                          Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: WareSphereColors.error.withAlpha(20),
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(
+                                color: WareSphereColors.error.withAlpha(80),
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(
+                                  Icons.error_outline_rounded,
+                                  color: WareSphereColors.error,
+                                  size: 20,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    auth.error!,
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      color: WareSphereColors.error,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 16),
+                        ],
+
+                        if (_usePhoneAuth)
+                          PhoneOtpPanel(
+                            isLinking: false,
+                            submitLabel: 'Verify & Sign In',
+                            onSuccess: () {
+                              if (mounted) {
+                                Navigator.of(context)
+                                    .popUntil((route) => route.isFirst);
+                              }
+                            },
+                          )
+                        else
+                          Form(
+                            key: _formKey,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                TextFormField(
+                                  controller: _emailCtrl,
+                                  keyboardType: TextInputType.emailAddress,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Email',
+                                    prefixIcon: Icon(Icons.email_outlined),
+                                  ),
+                                  validator: Validators.email,
+                                ),
+                                const SizedBox(height: 14),
+                                TextFormField(
+                                  controller: _passwordCtrl,
+                                  obscureText: _obscurePassword,
+                                  decoration: InputDecoration(
+                                    labelText: 'Password',
+                                    prefixIcon:
+                                        const Icon(Icons.lock_outline_rounded),
+                                    suffixIcon: IconButton(
+                                      icon: Icon(
+                                        _obscurePassword
+                                            ? Icons.visibility_outlined
+                                            : Icons.visibility_off_outlined,
+                                      ),
+                                      onPressed: () => setState(
+                                        () => _obscurePassword =
+                                            !_obscurePassword,
+                                      ),
+                                    ),
+                                  ),
+                                  validator: Validators.password,
+                                  onFieldSubmitted: (_) => _handleLogin(),
+                                ),
+                                const SizedBox(height: 20),
+                                FilledButton(
+                                  onPressed:
+                                      auth.isLoading ? null : _handleLogin,
+                                  child: auth.isLoading
+                                      ? const SizedBox(
+                                          width: 22,
+                                          height: 22,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2.2,
+                                            color: WareSphereColors.charcoal,
+                                          ),
+                                        )
+                                      : const Text('Sign In'),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+
+                  const SizedBox(height: 16),
+                  Wrap(
+                    alignment: WrapAlignment.center,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 4,
+                    children: [
+                      Text(
+                        'New worker?',
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: auth.isLoading
+                            ? null
+                            : () {
+                                auth.clearError();
+                                Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (_) => const SignupScreen(),
+                                  ),
+                                );
+                              },
+                        child: const Text('Create Worker Account'),
+                      ),
+                    ],
+                  ),
                 ],
               ),
             ),
-            Icon(Icons.touch_app_rounded, size: 16, color: color),
-          ],
+          ),
         ),
       ),
     );

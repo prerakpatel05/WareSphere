@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "59734746553",
+    "project_id": "waresphere-dev",
+    "storage_bucket": "waresphere-dev.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:59734746553:android:c6a2a62ac2891f9aa04268",
+        "android_client_info": {
+          "package_name": "com.waresphere.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyC1MIPiriCmhyWB-3432xtzeWlv2rIuANs"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

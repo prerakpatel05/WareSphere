@@ -1,5 +1,6 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 import 'package:waresphere/models/worker.dart';
+import 'package:waresphere/theme.dart';
 import 'package:waresphere/utils/helpers.dart';
 
 /// Color-coded priority badge chip.
@@ -18,11 +19,11 @@ class PriorityBadge extends StatelessWidget {
     final color = _color();
     return Container(
       padding: EdgeInsets.symmetric(
-        horizontal: compact ? 6 : 10,
-        vertical: compact ? 2 : 4,
+        horizontal: compact ? 8 : 10,
+        vertical: compact ? 3 : 4,
       ),
       decoration: BoxDecoration(
-        color: color.withAlpha(30),
+        color: color.withAlpha(24),
         borderRadius: BorderRadius.circular(20),
         border: Border.all(color: color.withAlpha(80)),
       ),
@@ -37,13 +38,13 @@ class PriorityBadge extends StatelessWidget {
               shape: BoxShape.circle,
             ),
           ),
-          const SizedBox(width: 4),
+          const SizedBox(width: 5),
           Text(
             compact ? priority.name[0].toUpperCase() : enumLabel(priority.name),
             style: TextStyle(
               color: color,
               fontSize: compact ? 10 : 12,
-              fontWeight: FontWeight.w600,
+              fontWeight: FontWeight.w700,
             ),
           ),
         ],
@@ -54,13 +55,13 @@ class PriorityBadge extends StatelessWidget {
   Color _color() {
     switch (priority) {
       case TaskPriority.low:
-        return Colors.green;
+        return WareSphereColors.success;
       case TaskPriority.medium:
-        return Colors.orange;
+        return WareSphereColors.mustardHover;
       case TaskPriority.high:
-        return Colors.red;
+        return WareSphereColors.warning;
       case TaskPriority.urgent:
-        return Colors.purple;
+        return WareSphereColors.error;
     }
   }
 }
@@ -73,18 +74,19 @@ class TaskStatusChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final color = _color();
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
       decoration: BoxDecoration(
-        color: _color().withAlpha(30),
+        color: color.withAlpha(24),
         borderRadius: BorderRadius.circular(20),
       ),
       child: Text(
         enumLabel(status.name),
         style: TextStyle(
-          color: _color(),
-          fontSize: 12,
-          fontWeight: FontWeight.w600,
+          color: color,
+          fontSize: 11,
+          fontWeight: FontWeight.w700,
         ),
       ),
     );
@@ -93,13 +95,13 @@ class TaskStatusChip extends StatelessWidget {
   Color _color() {
     switch (status) {
       case TaskStatus.pending:
-        return Colors.orange;
+        return WareSphereColors.mustardHover;
       case TaskStatus.inProgress:
-        return Colors.blue;
+        return WareSphereColors.info;
       case TaskStatus.completed:
-        return Colors.green;
+        return WareSphereColors.success;
       case TaskStatus.cancelled:
-        return Colors.grey;
+        return WareSphereColors.secondaryText;
     }
   }
 }

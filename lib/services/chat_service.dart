@@ -1,85 +1,177 @@
-import 'dart:convert';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:waresphere/models/chat_message.dart';
-import 'package:waresphere/utils/constants.dart';
-import 'package:waresphere/utils/helpers.dart';
+import 'package:waresphere/models/user.dart';
 
-/// Service for local chat message persistence.
-/// Conversation IDs:
-///  - Direct (admin ↔ worker): 'global_{workerId}'
-///  - Per-task:                 taskId
+/// Firestore service for 1-to-1 admin–worker direct messaging.
 class ChatService {
   static ChatService? _instance;
   static ChatService get instance => _instance ??= ChatService._();
-  ChatService._();
 
-  SharedPreferences? _prefs;
+  final FirebaseFirestore? _firestoreOverride;
+  FirebaseFirestore get _firestore => _firestoreOverride ?? FirebaseFirestore.instance;
 
-  Future<void> initialize() async {
-    _prefs ??= await SharedPreferences.getInstance();
+  ChatService._({FirebaseFirestore? firestore}) : _firestoreOverride = firestore;
+
+  factory ChatService.forFirestore(FirebaseFirestore firestore) =>
+      ChatService._(firestore: firestore);
+
+  Stream<List<User>> watchActiveUsersByRole(UserRole role) {
+    return _firestore
+        .collection('users')
+        .where('role', isEqualTo: role.name)
+        .where('isActive', isEqualTo: true)
+        .snapshots()
+        .map((snap) {
+      final list = <User>[];
+      for (final doc in snap.docs) {
+        try {
+          list.add(User.fromFirestore(doc.id, doc.data()));
+        } catch (_) {
+          // Skip invalid user profiles.
+        }
+      }
+      list.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+      return list;
+    });
   }
 
-  // ── Read ─────────────────────────────────────────────────────────────────
-
-  Future<List<ChatMessage>> getMessages(String conversationId) async {
-    await initialize();
-    final key = '${AppConstants.keyChatMessages}_$conversationId';
-    final list = _prefs!.getStringList(key) ?? [];
-    final msgs = list
-        .map((j) => ChatMessage.fromJson(jsonDecode(j)))
-        .toList();
-    msgs.sort((a, b) => a.createdAt.compareTo(b.createdAt));
-    return msgs;
+  Stream<List<ChatConversation>> watchUserConversations(String userId) {
+    return _firestore
+        .collection('conversations')
+        .where('participants', arrayContains: userId)
+        .snapshots()
+        .map((snap) {
+      final list = snap.docs
+          .map((doc) => ChatConversation.fromFirestore(doc.id, doc.data()))
+          .toList()
+        ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+      return list;
+    });
   }
 
-  /// Returns unread count for messages addressed to [userId] in [conversationId]
-  Future<int> getUnreadCount(String conversationId, String userId) async {
-    final msgs = await getMessages(conversationId);
-    return msgs.where((m) => m.senderId != userId && !m.isRead).length;
+  Stream<List<ChatMessage>> watchMessages(String conversationId) {
+    return _firestore
+        .collection('conversations')
+        .doc(conversationId)
+        .collection('messages')
+        .orderBy('createdAt', descending: false)
+        .snapshots()
+        .map((snap) {
+      final list = snap.docs
+          .map((doc) => ChatMessage.fromFirestore(doc.id, doc.data()))
+          .toList()
+        ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+      return list;
+    });
   }
 
-  // ── Write ────────────────────────────────────────────────────────────────
-
-  Future<ChatMessage> sendMessage({
-    required String conversationId,
-    required String senderId,
-    required String senderName,
-    required bool isSenderAdmin,
+  Future<void> sendMessage({
+    required User sender,
+    required String recipientId,
     required String message,
   }) async {
-    await initialize();
-    final msg = ChatMessage(
-      id: generateId(),
-      conversationId: conversationId,
-      senderId: senderId,
-      senderName: senderName,
-      isSenderAdmin: isSenderAdmin,
-      message: message,
-      createdAt: DateTime.now(),
-    );
-    final existing = await getMessages(conversationId);
-    existing.add(msg);
-    await _save(conversationId, existing);
-    return msg;
-  }
+    final trimmed = message.trim();
+    if (trimmed.isEmpty) return;
+    if (sender.id == recipientId) {
+      throw ArgumentError('Cannot send a direct message to yourself.');
+    }
 
-  Future<void> markAllRead(String conversationId, String userId) async {
-    await initialize();
-    final msgs = await getMessages(conversationId);
-    final updated = msgs.map((m) {
-      if (m.senderId != userId && !m.isRead) {
-        return m.copyWith(isRead: true);
+    final convId = ChatConversation.directConversationId(sender.id, recipientId);
+    final participants = ChatConversation.orderedParticipants(sender.id, recipientId);
+    final adminId = sender.role == UserRole.admin ? sender.id : recipientId;
+    final workerId = sender.role == UserRole.admin ? recipientId : sender.id;
+
+    final convRef = _firestore.collection('conversations').doc(convId);
+    final convSnap = await convRef.get();
+    if (!convSnap.exists) {
+      try {
+        await convRef.set({
+          'id': convId,
+          'participants': participants,
+          'adminId': adminId,
+          'workerId': workerId,
+          'lastMessage': '',
+          'lastSenderId': '',
+          'lastMessageAt': FieldValue.serverTimestamp(),
+          'createdAt': FieldValue.serverTimestamp(),
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      } on FirebaseException {
+        // Handle simultaneous initial creation race if the other participant created it first.
+        final retrySnap = await convRef.get();
+        if (!retrySnap.exists) rethrow;
       }
-      return m;
-    }).toList();
-    await _save(conversationId, updated);
+    }
+
+    final msgRef = convRef.collection('messages').doc();
+    final batch = _firestore.batch();
+    batch.set(msgRef, {
+      'id': msgRef.id,
+      'conversationId': convId,
+      'senderId': sender.id,
+      'recipientId': recipientId,
+      'senderName': sender.name,
+      'isSenderAdmin': sender.role == UserRole.admin,
+      'message': trimmed,
+      'isRead': false,
+      'readAt': null,
+      'createdAt': FieldValue.serverTimestamp(),
+    });
+    batch.update(convRef, {
+      'lastMessage': trimmed,
+      'lastSenderId': sender.id,
+      'lastMessageAt': FieldValue.serverTimestamp(),
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+    await batch.commit();
   }
 
-  Future<void> _save(String conversationId, List<ChatMessage> msgs) async {
-    final key = '${AppConstants.keyChatMessages}_$conversationId';
-    await _prefs!.setStringList(
-      key,
-      msgs.map((m) => jsonEncode(m.toJson())).toList(),
-    );
+  Future<void> markAllRead({
+    required String conversationId,
+    required String recipientId,
+    Iterable<ChatMessage>? cachedMessages,
+  }) async {
+    final refs = <DocumentReference<Map<String, dynamic>>>[];
+
+    if (cachedMessages != null) {
+      for (final msg in cachedMessages) {
+        if (msg.recipientId == recipientId && msg.senderId != recipientId && !msg.isRead) {
+          refs.add(
+            _firestore
+                .collection('conversations')
+                .doc(conversationId)
+                .collection('messages')
+                .doc(msg.id),
+          );
+        }
+      }
+    } else {
+      final snap = await _firestore
+          .collection('conversations')
+          .doc(conversationId)
+          .collection('messages')
+          .where('isRead', isEqualTo: false)
+          .get();
+      for (final doc in snap.docs) {
+        final data = doc.data();
+        if (data['recipientId'] == recipientId && data['senderId'] != recipientId) {
+          refs.add(doc.reference);
+        }
+      }
+    }
+
+    if (refs.isEmpty) return;
+
+    for (var i = 0; i < refs.length; i += 450) {
+      final end = (i + 450).clamp(0, refs.length);
+      final batch = _firestore.batch();
+      for (final ref in refs.sublist(i, end)) {
+        batch.update(ref, {
+          'isRead': true,
+          'readAt': FieldValue.serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    }
   }
 }

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:waresphere/theme.dart';
 
 /// Generic empty state illustration widget.
 class EmptyState extends StatelessWidget {
@@ -18,45 +19,52 @@ class EmptyState extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
 
     return Center(
       child: Padding(
-        padding: const EdgeInsets.all(32),
+        padding: const EdgeInsets.all(28),
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisSize: MainAxisSize.min,
           children: [
             Container(
-              padding: const EdgeInsets.all(24),
+              padding: const EdgeInsets.all(22),
               decoration: BoxDecoration(
-                color: theme.colorScheme.primaryContainer.withAlpha(80),
+                color: isDark
+                    ? const Color(0xFF3A311D)
+                    : WareSphereColors.softMustard,
                 shape: BoxShape.circle,
+                border: Border.all(
+                  color: WareSphereColors.mustard.withAlpha(70),
+                ),
               ),
               child: Icon(
                 icon,
-                size: 56,
-                color: theme.colorScheme.primary.withAlpha(180),
+                size: 44,
+                color: isDark
+                    ? WareSphereColors.mustard
+                    : WareSphereColors.charcoal,
               ),
             ),
-            const SizedBox(height: 24),
+            const SizedBox(height: 18),
             Text(
               title,
-              style: theme.textTheme.titleLarge?.copyWith(
+              style: theme.textTheme.titleMedium?.copyWith(
                 fontWeight: FontWeight.w700,
               ),
               textAlign: TextAlign.center,
             ),
             if (subtitle != null) ...[
-              const SizedBox(height: 8),
+              const SizedBox(height: 6),
               Text(
                 subtitle!,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: theme.colorScheme.onSurface.withAlpha(150),
-                ),
+                style: theme.textTheme.bodySmall,
                 textAlign: TextAlign.center,
               ),
             ],
             if (action != null) ...[
-              const SizedBox(height: 24),
+              const SizedBox(height: 20),
               action!,
             ],
           ],

@@ -1,3 +1,13 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
+
+DateTime? _parseOptionalDateTime(dynamic value) {
+  if (value == null) return null;
+  if (value is Timestamp) return value.toDate();
+  if (value is DateTime) return value;
+  if (value is String) return DateTime.tryParse(value);
+  return null;
+}
+
 class Product {
   final String id;
   final String name;
@@ -67,6 +77,52 @@ class Product {
         createdAt: DateTime.parse(json['createdAt']),
         updatedAt:
             json['updatedAt'] != null ? DateTime.parse(json['updatedAt']) : null,
+      );
+
+  Map<String, dynamic> toFirestoreCreate() => {
+        'id': id,
+        'name': name,
+        'sku': sku,
+        'batchNumber': batchNumber,
+        'quantity': quantity < 0 ? 0 : quantity,
+        'minStockLevel': minStockLevel < 0 ? 0 : minStockLevel,
+        'expiryDate': expiryDate != null ? Timestamp.fromDate(expiryDate!) : null,
+        'zoneId': zoneId,
+        'category': category,
+        'unitPrice': unitPrice < 0 ? 0.0 : unitPrice,
+        'supplierId': supplierId,
+        'createdAt': FieldValue.serverTimestamp(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      };
+
+  Map<String, dynamic> toFirestoreUpdate() => {
+        'name': name,
+        'sku': sku,
+        'batchNumber': batchNumber,
+        'quantity': quantity < 0 ? 0 : quantity,
+        'minStockLevel': minStockLevel < 0 ? 0 : minStockLevel,
+        'expiryDate': expiryDate != null ? Timestamp.fromDate(expiryDate!) : null,
+        'zoneId': zoneId,
+        'category': category,
+        'unitPrice': unitPrice < 0 ? 0.0 : unitPrice,
+        'supplierId': supplierId,
+        'updatedAt': FieldValue.serverTimestamp(),
+      };
+
+  static Product fromFirestore(String docId, Map<String, dynamic> data) => Product(
+        id: (data['id'] as String?) ?? docId,
+        name: (data['name'] as String?) ?? '',
+        sku: (data['sku'] as String?) ?? '',
+        batchNumber: (data['batchNumber'] as String?) ?? '',
+        quantity: ((data['quantity'] as num?)?.toInt() ?? 0).clamp(0, 99999999),
+        minStockLevel: ((data['minStockLevel'] as num?)?.toInt() ?? 0).clamp(0, 99999999),
+        expiryDate: _parseOptionalDateTime(data['expiryDate']),
+        zoneId: (data['zoneId'] as String?) ?? '',
+        category: (data['category'] as String?) ?? '',
+        unitPrice: ((data['unitPrice'] as num?)?.toDouble() ?? 0.0).clamp(0.0, double.infinity),
+        supplierId: (data['supplierId'] as String?) ?? '',
+        createdAt: _parseOptionalDateTime(data['createdAt']) ?? DateTime.now(),
+        updatedAt: _parseOptionalDateTime(data['updatedAt']),
       );
 
   Product copyWith({

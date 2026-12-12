@@ -1,16 +1,20 @@
 import 'package:flutter/material.dart';
 
-/// Bell icon with an unread count badge overlay.
+/// Icon button with an unread count badge overlay.
 class NotificationBadge extends StatelessWidget {
   final int count;
   final VoidCallback onTap;
   final Color? iconColor;
+  final IconData icon;
+  final String tooltip;
 
   const NotificationBadge({
     super.key,
     required this.count,
     required this.onTap,
     this.iconColor,
+    this.icon = Icons.notifications_outlined,
+    this.tooltip = 'Notifications',
   });
 
   @override
@@ -21,9 +25,9 @@ class NotificationBadge extends StatelessWidget {
       clipBehavior: Clip.none,
       children: [
         IconButton(
-          icon: const Icon(Icons.notifications_outlined),
+          icon: Icon(icon),
           color: iconColor,
-          tooltip: 'Notifications',
+          tooltip: tooltip,
           onPressed: onTap,
         ),
         if (count > 0)
@@ -37,7 +41,7 @@ class NotificationBadge extends StatelessWidget {
                   color: theme.colorScheme.error,
                   borderRadius: BorderRadius.circular(10),
                   border: Border.all(
-                    color: theme.colorScheme.surface,
+                    color: theme.appBarTheme.backgroundColor ?? theme.colorScheme.surface,
                     width: 1.5,
                   ),
                 ),

@@ -1,0 +1,62 @@
+{
+  "info": {
+    "name": "WareSphere Backend API",
+    "_postman_id": "d2f64f1e-5a8b-4a9b-8f21-waresphere-api",
+    "description": "Postman collection for the WareSphere Node.js + Express REST API.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://127.0.0.1:4000" },
+    { "key": "idToken", "value": "<FIREBASE_ID_TOKEN>" },
+    { "key": "workerUid", "value": "<WORKER_FIREBASE_UID>" }
+  ],
+  "item": [
+    {
+      "name": "Health Check",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/health"
+      }
+    },
+    {
+      "name": "Dashboard Summary",
+      "request": {
+        "method": "GET",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{idToken}}" }
+        ],
+        "url": "{{baseUrl}}/api/dashboard"
+      }
+    },
+    {
+      "name": "Low Stock Inventory",
+      "request": {
+        "method": "GET",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{idToken}}" }
+        ],
+        "url": "{{baseUrl}}/api/inventory/low-stock?multiplier=1&limit=50"
+      }
+    },
+    {
+      "name": "Worker Performance",
+      "request": {
+        "method": "GET",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{idToken}}" }
+        ],
+        "url": "{{baseUrl}}/api/workers/{{workerUid}}/performance"
+      }
+    },
+    {
+      "name": "Admin Task Report",
+      "request": {
+        "method": "GET",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{idToken}}" }
+        ],
+        "url": "{{baseUrl}}/api/reports/tasks?status=pending&limit=100"
+      }
+    }
+  ]
+}

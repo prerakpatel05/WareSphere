@@ -5,27 +5,45 @@ import 'package:waresphere/providers/auth_provider.dart';
 import 'package:waresphere/providers/zone_provider.dart';
 import 'package:waresphere/models/product.dart';
 import 'package:waresphere/models/zone.dart';
+import 'package:waresphere/theme.dart';
 import 'package:intl/intl.dart';
 
 
 /// Full inventory management screen with quantity adjustment, edit, delete, and timestamps.
 class InventoryScreen extends StatefulWidget {
-  const InventoryScreen({super.key});
+  final bool openCreateOnLaunch;
+  final bool initialLowStockOnly;
+
+  const InventoryScreen({
+    super.key,
+    this.openCreateOnLaunch = false,
+    this.initialLowStockOnly = false,
+  });
   @override
   State<InventoryScreen> createState() => _InventoryScreenState();
 }
 
 class _InventoryScreenState extends State<InventoryScreen> {
   final _searchCtrl = TextEditingController();
-  bool _showLowStockOnly = false;
+  late bool _showLowStockOnly;
   String _selectedCategory = 'All';
 
   @override
   void initState() {
     super.initState();
+    _showLowStockOnly = widget.initialLowStockOnly;
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       context.read<InventoryProvider>().loadProducts();
       context.read<ZoneProvider>().loadZones();
+      if (widget.openCreateOnLaunch) {
+        _showProductSheet(
+          context,
+          context.read<InventoryProvider>(),
+          context.read<ZoneProvider>(),
+          context.read<AuthProvider>(),
+        );
+      }
     });
   }
 
@@ -76,7 +94,7 @@ class _InventoryScreenState extends State<InventoryScreen> {
           // ── Search & Filter ──────────────────────────────────────────────
           Container(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-            color: theme.colorScheme.surface,
+            color: theme.scaffoldBackgroundColor,
             child: Column(children: [
               TextField(
                 controller: _searchCtrl,
@@ -86,9 +104,6 @@ class _InventoryScreenState extends State<InventoryScreen> {
                   suffixIcon: _searchCtrl.text.isNotEmpty
                       ? IconButton(icon: const Icon(Icons.clear_rounded), onPressed: () { _searchCtrl.clear(); setState(() {}); })
                       : null,
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
-                  filled: true,
-                  fillColor: theme.colorScheme.surfaceVariant,
                   contentPadding: const EdgeInsets.symmetric(vertical: 10),
                 ),
                 onChanged: (_) => setState(() {}),
@@ -107,9 +122,9 @@ class _InventoryScreenState extends State<InventoryScreen> {
                     ),
                   )),
                   FilterChip(
-                    label: const Text('⚠️ Low Stock'),
+                    label: const Text('Low Stock'),
                     selected: _showLowStockOnly,
-                    selectedColor: theme.colorScheme.errorContainer,
+                    selectedColor: WareSphereColors.errorSoft,
                     onSelected: (v) => setState(() => _showLowStockOnly = v),
                   ),
                 ]),
@@ -149,8 +164,8 @@ class _InventoryScreenState extends State<InventoryScreen> {
                             product: p,
                             zone: zone,
                             onTap: () => _showProductSheet(context, invProv, zoneProv, auth, existing: p),
-                            onIncrease: () => invProv.adjustQuantity(p.id, 1, actorId: auth.currentUser?.id, actorName: auth.currentUser?.name),
-                            onDecrease: () => invProv.adjustQuantity(p.id, -1, actorId: auth.currentUser?.id, actorName: auth.currentUser?.name),
+                            onIncrease: () => _adjustQty(context, invProv, p.id, 1, auth),
+                            onDecrease: () => _adjustQty(context, invProv, p.id, -1, auth),
                             onDelete: () => _confirmDelete(context, p, invProv, auth),
                           );
                         },
@@ -159,6 +174,25 @@ class _InventoryScreenState extends State<InventoryScreen> {
         ]),
       ),
     );
+  }
+
+  Future<void> _adjustQty(BuildContext context, InventoryProvider prov, String productId, int delta, AuthProvider auth) async {
+    try {
+      await prov.adjustQuantity(
+        productId,
+        delta,
+        actorId: auth.currentUser?.id,
+        actorName: auth.currentUser?.name,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Stock update failed: $e'),
+          backgroundColor: Theme.of(context).colorScheme.error,
+        ),
+      );
+    }
   }
 
   Future<void> _confirmDelete(BuildContext ctx, Product p, InventoryProvider prov, AuthProvider auth) async {
@@ -173,114 +207,317 @@ class _InventoryScreenState extends State<InventoryScreen> {
         ],
       ),
     );
-    if (ok == true && mounted) await prov.deleteProduct(p.id, actorId: auth.currentUser?.id, actorName: auth.currentUser?.name);
+    if (ok == true && mounted) {
+      try {
+        await prov.deleteProduct(p.id, actorId: auth.currentUser?.id, actorName: auth.currentUser?.name);
+      } catch (e) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Delete failed: $e'), backgroundColor: Theme.of(context).colorScheme.error),
+        );
+      }
+    }
   }
 
-  Future<void> _showProductSheet(BuildContext context, InventoryProvider invProv, ZoneProvider zoneProv, AuthProvider auth, {Product? existing}) async {
-    final nameCtrl = TextEditingController(text: existing?.name ?? '');
-    final skuCtrl = TextEditingController(text: existing?.sku ?? '');
-    final batchCtrl = TextEditingController(text: existing?.batchNumber ?? '');
-    final qtyCtrl = TextEditingController(text: existing?.quantity.toString() ?? '');
-    final minCtrl = TextEditingController(text: existing?.minStockLevel.toString() ?? '');
-    final priceCtrl = TextEditingController(text: existing?.unitPrice.toStringAsFixed(2) ?? '');
-    final catCtrl = TextEditingController(text: existing?.category ?? '');
-    String? zoneId = existing?.zoneId.isNotEmpty == true ? existing?.zoneId : (zoneProv.zones.isNotEmpty ? zoneProv.zones.first.id : null);
-    DateTime? expiry = existing?.expiryDate;
-
-    await showModalBottomSheet(
+  Future<void> _showProductSheet(
+    BuildContext context,
+    InventoryProvider invProv,
+    ZoneProvider zoneProv,
+    AuthProvider auth, {
+    Product? existing,
+  }) async {
+    await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => StatefulBuilder(builder: (ctx, setModal) {
-        final theme = Theme.of(ctx);
-        return Container(
-          padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom + 24, top: 24, left: 20, right: 20),
-          decoration: BoxDecoration(color: theme.colorScheme.surface, borderRadius: const BorderRadius.vertical(top: Radius.circular(24))),
-          child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Center(child: Container(width: 40, height: 4, decoration: BoxDecoration(color: Colors.grey.withAlpha(80), borderRadius: BorderRadius.circular(2)))),
+      builder: (_) => _ProductSheet(
+        invProv: invProv,
+        zoneProv: zoneProv,
+        auth: auth,
+        existing: existing,
+      ),
+    );
+  }
+}
+
+class _ProductSheet extends StatefulWidget {
+  final InventoryProvider invProv;
+  final ZoneProvider zoneProv;
+  final AuthProvider auth;
+  final Product? existing;
+
+  const _ProductSheet({
+    required this.invProv,
+    required this.zoneProv,
+    required this.auth,
+    this.existing,
+  });
+
+  @override
+  State<_ProductSheet> createState() => _ProductSheetState();
+}
+
+class _ProductSheetState extends State<_ProductSheet> {
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _skuCtrl;
+  late final TextEditingController _batchCtrl;
+  late final TextEditingController _qtyCtrl;
+  late final TextEditingController _minCtrl;
+  late final TextEditingController _priceCtrl;
+  late final TextEditingController _catCtrl;
+
+  String? _zoneId;
+  DateTime? _expiry;
+  bool _isSaving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final existing = widget.existing;
+    _nameCtrl = TextEditingController(text: existing?.name ?? '');
+    _skuCtrl = TextEditingController(text: existing?.sku ?? '');
+    _batchCtrl = TextEditingController(text: existing?.batchNumber ?? '');
+    _qtyCtrl = TextEditingController(text: existing?.quantity.toString() ?? '');
+    _minCtrl = TextEditingController(text: existing?.minStockLevel.toString() ?? '');
+    _priceCtrl = TextEditingController(text: existing?.unitPrice.toStringAsFixed(2) ?? '');
+    _catCtrl = TextEditingController(text: existing?.category ?? '');
+
+    final zones = widget.zoneProv.zones;
+    if (existing != null &&
+        existing.zoneId.isNotEmpty &&
+        zones.any((z) => z.id == existing.zoneId)) {
+      _zoneId = existing.zoneId;
+    } else if (zones.isNotEmpty) {
+      _zoneId = zones.first.id;
+    }
+    _expiry = existing?.expiryDate;
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _skuCtrl.dispose();
+    _batchCtrl.dispose();
+    _qtyCtrl.dispose();
+    _minCtrl.dispose();
+    _priceCtrl.dispose();
+    _catCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickExpiryDate() async {
+    final now = DateTime.now();
+    final initial = _expiry != null && _expiry!.isAfter(now)
+        ? _expiry!
+        : now.add(const Duration(days: 180));
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: now,
+      lastDate: now.add(const Duration(days: 3650)),
+    );
+    if (!mounted || picked == null) return;
+    setState(() => _expiry = picked);
+  }
+
+  Future<void> _submit() async {
+    if (_isSaving) return;
+
+    final name = _nameCtrl.text.trim();
+    final sku = _skuCtrl.text.trim();
+    final qty = int.tryParse(_qtyCtrl.text.trim()) ?? -1;
+    final min = int.tryParse(_minCtrl.text.trim()) ?? -1;
+    final price = double.tryParse(_priceCtrl.text.trim()) ?? -1;
+    final cat = _catCtrl.text.trim();
+
+    if ([name, sku, cat].any((s) => s.isEmpty) || qty < 0 || min < 0 || price < 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please fill all required fields correctly.')),
+      );
+      return;
+    }
+
+    setState(() => _isSaving = true);
+
+    final existing = widget.existing;
+    final now = DateTime.now();
+    final product = Product(
+      id: existing?.id ?? 'prod_${now.millisecondsSinceEpoch}',
+      name: name,
+      sku: sku,
+      batchNumber: _batchCtrl.text.trim().isEmpty ? 'BATCH-01' : _batchCtrl.text.trim(),
+      quantity: qty,
+      minStockLevel: min,
+      unitPrice: price,
+      category: cat,
+      zoneId: _zoneId ?? '',
+      supplierId: existing?.supplierId ?? 'sup1',
+      createdAt: existing?.createdAt ?? now,
+      expiryDate: _expiry,
+      updatedAt: now,
+    );
+
+    try {
+      final actorId = widget.auth.currentUser?.id;
+      final actorName = widget.auth.currentUser?.name;
+      if (existing == null) {
+        await widget.invProv.addProduct(product, actorId: actorId, actorName: actorName);
+      } else {
+        await widget.invProv.updateProduct(product, actorId: actorId, actorName: actorName);
+      }
+      if (!mounted) return;
+      Navigator.pop(context);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not save product: $e')),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isSaving = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final existing = widget.existing;
+
+    return Container(
+      padding: EdgeInsets.only(
+        bottom: MediaQuery.of(context).viewInsets.bottom + 24,
+        top: 24,
+        left: 20,
+        right: 20,
+      ),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surface,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Center(
+              child: Container(
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: Colors.grey.withAlpha(80),
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+            ),
             const SizedBox(height: 16),
-            Text(existing == null ? 'Add Product' : 'Edit Product', style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold)),
+            Text(
+              existing == null ? 'Add Product' : 'Edit Product',
+              style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold),
+            ),
             const SizedBox(height: 16),
-            _field(nameCtrl, 'Product Name *', Icons.inventory_2_outlined),
+            _field(_nameCtrl, 'Product Name *', Icons.inventory_2_outlined),
             const SizedBox(height: 10),
-            Row(children: [
-              Expanded(child: _field(skuCtrl, 'SKU *', Icons.qr_code_rounded)),
-              const SizedBox(width: 10),
-              Expanded(child: _field(batchCtrl, 'Batch', Icons.tag_rounded)),
-            ]),
+            Row(
+              children: [
+                Expanded(child: _field(_skuCtrl, 'SKU *', Icons.qr_code_rounded)),
+                const SizedBox(width: 10),
+                Expanded(child: _field(_batchCtrl, 'Batch', Icons.tag_rounded)),
+              ],
+            ),
             const SizedBox(height: 10),
-            Row(children: [
-              Expanded(child: _field(qtyCtrl, 'Quantity *', Icons.numbers_rounded, type: TextInputType.number)),
-              const SizedBox(width: 10),
-              Expanded(child: _field(minCtrl, 'Min Stock *', Icons.warning_amber_outlined, type: TextInputType.number)),
-            ]),
+            Row(
+              children: [
+                Expanded(
+                  child: _field(_qtyCtrl, 'Quantity *', Icons.numbers_rounded, type: TextInputType.number),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _field(_minCtrl, 'Min Stock *', Icons.warning_amber_outlined, type: TextInputType.number),
+                ),
+              ],
+            ),
             const SizedBox(height: 10),
-            Row(children: [
-              Expanded(child: _field(priceCtrl, 'Unit Price *', Icons.currency_rupee_rounded, type: TextInputType.number)),
-              const SizedBox(width: 10),
-              Expanded(child: _field(catCtrl, 'Category *', Icons.category_outlined)),
-            ]),
+            Row(
+              children: [
+                Expanded(
+                  child: _field(_priceCtrl, 'Unit Price *', Icons.currency_rupee_rounded, type: TextInputType.number),
+                ),
+                const SizedBox(width: 10),
+                Expanded(child: _field(_catCtrl, 'Category *', Icons.category_outlined)),
+              ],
+            ),
             const SizedBox(height: 10),
             DropdownButtonFormField<String>(
-              value: zoneId,
-              decoration: InputDecoration(labelText: 'Zone', prefixIcon: const Icon(Icons.grid_view_outlined), border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)), filled: true),
-              items: zoneProv.zones.map((z) => DropdownMenuItem(value: z.id, child: Text(z.name, overflow: TextOverflow.ellipsis))).toList(),
-              onChanged: (v) => setModal(() => zoneId = v),
+              value: _zoneId,
+              decoration: InputDecoration(
+                labelText: 'Zone',
+                prefixIcon: const Icon(Icons.grid_view_outlined),
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                filled: true,
+              ),
+              items: widget.zoneProv.zones
+                  .map((z) => DropdownMenuItem(value: z.id, child: Text(z.name, overflow: TextOverflow.ellipsis)))
+                  .toList(),
+              onChanged: _isSaving ? null : (v) => setState(() => _zoneId = v),
             ),
             const SizedBox(height: 10),
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: const Icon(Icons.calendar_today_rounded),
-              title: Text(expiry == null ? 'Set Expiry Date (optional)' : 'Expiry: ${DateFormat('MMM dd, yyyy').format(expiry!)}'),
-              trailing: expiry != null ? IconButton(icon: const Icon(Icons.clear), onPressed: () => setModal(() => expiry = null)) : null,
+              title: Text(
+                _expiry == null ? 'Set Expiry Date (optional)' : 'Expiry: ${DateFormat('MMM dd, yyyy').format(_expiry!)}',
+              ),
+              trailing: _expiry != null && !_isSaving
+                  ? IconButton(
+                      icon: const Icon(Icons.clear),
+                      onPressed: () => setState(() => _expiry = null),
+                    )
+                  : null,
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
               tileColor: theme.colorScheme.surfaceVariant,
-              onTap: () async {
-                final d = await showDatePicker(context: ctx, initialDate: expiry ?? DateTime.now().add(const Duration(days: 180)), firstDate: DateTime.now(), lastDate: DateTime.now().add(const Duration(days: 3650)));
-                if (d != null) setModal(() => expiry = d);
-              },
+              onTap: _isSaving ? null : _pickExpiryDate,
             ),
             const SizedBox(height: 20),
-            SizedBox(width: double.infinity, child: FilledButton(
-              onPressed: () async {
-                final name = nameCtrl.text.trim();
-                final sku = skuCtrl.text.trim();
-                final qty = int.tryParse(qtyCtrl.text.trim()) ?? -1;
-                final min = int.tryParse(minCtrl.text.trim()) ?? -1;
-                final price = double.tryParse(priceCtrl.text.trim()) ?? -1;
-                final cat = catCtrl.text.trim();
-                if ([name, sku, cat].any((s) => s.isEmpty) || qty < 0 || min < 0 || price < 0) {
-                  ScaffoldMessenger.of(ctx).showSnackBar(const SnackBar(content: Text('Please fill all required fields correctly.')));
-                  return;
-                }
-                final now = DateTime.now();
-                final product = Product(
-                  id: existing?.id ?? 'prod_${now.millisecondsSinceEpoch}',
-                  name: name, sku: sku, batchNumber: batchCtrl.text.trim().isEmpty ? 'BATCH-01' : batchCtrl.text.trim(),
-                  quantity: qty, minStockLevel: min, unitPrice: price, category: cat,
-                  zoneId: zoneId ?? '', supplierId: existing?.supplierId ?? 'sup1',
-                  createdAt: existing?.createdAt ?? now, expiryDate: expiry, updatedAt: now,
-                );
-                if (existing == null) {
-                  await invProv.addProduct(product, actorId: auth.currentUser?.id, actorName: auth.currentUser?.name);
-                } else {
-                  await invProv.updateProduct(product, actorId: auth.currentUser?.id, actorName: auth.currentUser?.name);
-                }
-                if (ctx.mounted) Navigator.pop(ctx);
-              },
-              style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 14), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
-              child: Text(existing == null ? 'Add Product' : 'Save Changes', style: const TextStyle(fontSize: 16)),
-            )),
-          ])),
-        );
-      }),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton(
+                onPressed: _isSaving ? null : _submit,
+                style: FilledButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+                child: _isSaving
+                    ? const SizedBox(
+                        height: 20,
+                        width: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                      )
+                    : Text(
+                        existing == null ? 'Add Product' : 'Save Changes',
+                        style: const TextStyle(fontSize: 16),
+                      ),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
-    for (final c in [nameCtrl, skuCtrl, batchCtrl, qtyCtrl, minCtrl, priceCtrl, catCtrl]) { c.dispose(); }
   }
 
   Widget _field(TextEditingController ctrl, String label, IconData icon, {TextInputType? type}) =>
-      TextField(controller: ctrl, keyboardType: type,
-          decoration: InputDecoration(labelText: label, prefixIcon: Icon(icon), border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)), filled: true, contentPadding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12)));
+      TextField(
+        controller: ctrl,
+        enabled: !_isSaving,
+        keyboardType: type,
+        decoration: InputDecoration(
+          labelText: label,
+          prefixIcon: Icon(icon),
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+          filled: true,
+          contentPadding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+        ),
+      );
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -377,7 +614,7 @@ class _ProductCard extends StatelessWidget {
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 decoration: BoxDecoration(color: theme.colorScheme.errorContainer, borderRadius: BorderRadius.circular(8)),
                 child: Text(
-                  '⚠️ Low Stock — only ${product.quantity} left (min: ${product.minStockLevel})',
+                  'Low Stock - only ${product.quantity} left (min: ${product.minStockLevel})',
                   style: TextStyle(fontSize: 11, color: theme.colorScheme.error, fontWeight: FontWeight.w600),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,

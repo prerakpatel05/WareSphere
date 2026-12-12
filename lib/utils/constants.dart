@@ -9,9 +9,8 @@ class AppConstants {
   static const String appVersion = '1.0.0';
   static const String appSubtitle = 'Warehouse Management System';
 
-  // SharedPreferences Keys
-  static const String keyCurrentUser = 'current_user';
-  static const String keyUsers = 'users';
+  // SharedPreferences Keys (local operational data only)
+  static const String keyMockSeeded = 'mock_data_seeded';
   static const String keyProducts = 'products';
   static const String keyInboundOrders = 'inbound_orders';
   static const String keyOutboundOrders = 'outbound_orders';
@@ -23,11 +22,6 @@ class AppConstants {
   static const String keyActivityLogs = 'activity_logs';
   static const String keyThemeMode = 'theme_mode';
   static const String keyChatMessages = 'chat_messages';
-
-  // Demo Credentials
-  static const String demoAdminEmail = 'admin@warehouse.com';
-  static const String demoWorkerEmail = 'john@warehouse.com';
-  static const String demoPassword = 'password123';
 
   // Pagination
   static const int pageSize = 20;

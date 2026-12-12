@@ -1,0 +1,37 @@
+# Secrets & environment variables
+.env
+.env.*
+!.env.example
+backend/.env
+backend/.env.*
+!backend/.env.example
+*-firebase-adminsdk-*.json
+*adminsdk*.json
+service-account*.json
+serviceAccountKey*.json
+*.pem
+*.p12
+
+# Signing keys & local machine config
+key.properties
+android/key.properties
+android/local.properties
+**/*.keystore
+**/*.jks
+
+# Node backend artifacts
+backend/node_modules/
+backend/npm-debug.log*
+
+# Flutter / Android / IDE generated artifacts
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+build/
+android/build/
+android/.gradle/
+.idea/libraries/
+*.apk
+*.aab
+*.log
+firestore-debug.log
